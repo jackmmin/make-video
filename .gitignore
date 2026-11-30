@@ -28,3 +28,7 @@ credentials*.json
 .idea/
 Thumbs.db
 desktop.ini
+
+# 서버 토글 바로가기(PC별 절대경로) / 실행 중 PID 기록
+*.lnk
+scripts/server/.run/
