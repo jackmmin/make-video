@@ -224,6 +224,7 @@ class JobManager:
             if not isinstance(data.get("media"), list) or "names" not in data:
                 continue  # job saved by the old single-video version: not loadable any more
             data["media"] = [MediaInfo(**m) for m in data["media"]]
+            data.setdefault("created_at", path.stat().st_mtime)  # jobs saved before created_at existed
             job = Job(**data)
             if job.status in ACTIVE:  # interrupted by a restart
                 job.status, job.error = "failed", "서버 재시작으로 작업이 중단되었습니다"
