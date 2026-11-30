@@ -24,6 +24,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         HighlightRenderer(settings),
     )
     app = FastAPI(title="Highlight Studio")
+    app.state.settings = settings
     app.state.profiles = profiles
     app.state.jobs = JobManager(settings.data_dir, pipeline, profiles)
     app.include_router(router)

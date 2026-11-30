@@ -42,14 +42,34 @@ def list_profiles(request: Request):
     return [p.to_dict() for p in request.app.state.profiles.all()]
 
 
+@router.get("/limits")
+def upload_limits(request: Request):
+    s = request.app.state.settings
+    return {"max_files": s.max_files, "max_file_bytes": s.max_file_bytes}
+
+
+def _check_limits(request: Request, files: list[UploadFile]) -> None:
+    s = request.app.state.settings
+    if len(files) > s.max_files:
+        raise HTTPException(400, f"영상은 한 번에 최대 {s.max_files}개까지 올릴 수 있습니다")
+    gb = s.max_file_bytes / 1024**3
+    for f in files:
+        size = f.size if f.size is not None else f.file.seek(0, 2)
+        f.file.seek(0)
+        if size > s.max_file_bytes:
+            raise HTTPException(400, f"{f.filename}: 파일 1개는 최대 {gb:g}GB까지 올릴 수 있습니다")
+
+
 @router.post("/jobs", status_code=201)
 def create_job(
+    request: Request,
     files: list[UploadFile] = File(...),  # edited together in this order
     profile: str = Form("landscape"),
     target_duration: float = Form(..., gt=0),
     query: str | None = Form(None),
     manager: JobManager = Depends(jobs),
 ):
+    _check_limits(request, files)
     try:
         return manager.create([(f.filename or "", f.file) for f in files], profile, target_duration, query).public()
     except (KeyError, ValueError) as exc:

@@ -65,8 +65,14 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+export interface Limits {
+  max_files: number;
+  max_file_bytes: number;
+}
+
 export const api = {
   profiles: () => request<Profile[]>("/api/profiles"),
+  limits: () => request<Limits>("/api/limits"),
   getJob: (id: string) => request<Job>(`/api/jobs/${id}`),
   replan: (id: string, body: { profile?: string; target_duration?: number; query?: string }) =>
     request<Job>(`/api/jobs/${id}/plan`, json(body)),

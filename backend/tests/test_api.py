@@ -67,6 +67,23 @@ def test_unknown_job_and_profile(client, sample_video):
     assert res.status_code == 400
 
 
+def test_upload_limits_reject_too_many_or_too_large(tmp_path):
+    settings = Settings(data_dir=tmp_path, profiles_dir=tmp_path / "p", max_files=2, max_file_bytes=100)
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/api/limits").json() == {"max_files": 2, "max_file_bytes": 100}
+        small = ("a.mp4", b"x" * 10, "video/mp4")
+        form = {"profile": "landscape", "target_duration": "60"}
+        res = c.post("/api/jobs", files=[("files", small)] * 3, data=form)
+        assert res.status_code == 400 and "최대 2개" in res.json()["detail"]
+        res = c.post("/api/jobs", files=[("files", ("big.mp4", b"x" * 101, "video/mp4"))], data=form)
+        assert res.status_code == 400 and "big.mp4" in res.json()["detail"]
+
+
+def test_default_upload_limits():
+    s = Settings.from_env()
+    assert s.max_files == 20 and s.max_file_bytes == 5 * 1024**3
+
+
 def test_target_duration_is_required(client, sample_video):
     with sample_video.open("rb") as f:
         res = client.post("/api/jobs", files={"files": ("a.mp4", f, "video/mp4")}, data={"profile": "landscape"})
