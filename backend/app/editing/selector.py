@@ -5,10 +5,15 @@ from ..core.profiles import EditProfile
 
 
 class GreedySelector:
-    """Highest score first, subject to: no overlap/min gap, per-bucket cap, total duration budget."""
+    """Highest score first, subject to: quality floor, no overlap/min gap, per-bucket cap, budget.
+
+    The target duration is only an upper bound: candidates below ``profile.min_score`` (silence,
+    static shots) are never used, so a short or dull source yields a shorter edit instead of filler.
+    """
 
     def select(self, candidates: list[Clip], profile: EditProfile, source_duration: float) -> list[Clip]:
-        budget = min(profile.target_duration, profile.hard_max_duration)
+        budget = profile.target_duration
+        candidates = [c for c in candidates if c.score >= profile.min_score]
         bucket_len = source_duration / max(1, profile.buckets)
         # a bucket must always be able to hold at least one full clip, even for tiny budgets
         bucket_cap = max(profile.clip_max, profile.bucket_cap_ratio * budget / max(1, profile.buckets))

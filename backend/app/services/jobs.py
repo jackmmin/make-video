@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from ..core import ffmpeg
-from ..core.models import Clip, MediaInfo, Plan, Timeline
+from ..core.models import Clip, MediaInfo, Plan, Timeline, source_offsets
 from ..core.profiles import ProfileRepository
 from .pipeline import HighlightPipeline
 
@@ -22,17 +22,29 @@ ACTIVE = {"queued", "analyzing", "rendering"}
 class Job:
     id: str
     profile: str
-    target_duration: float | None
+    target_duration: float
     query: str | None
+    names: list[str] = field(default_factory=list)  # original file names, in edit order
     status: str = "queued"
     progress: float = 0.0
     error: str | None = None
-    media: MediaInfo | None = None
+    media: list[MediaInfo] = field(default_factory=list)  # one per source, same order as names
     plan: dict[str, Any] | None = None
+
+    @property
+    def total_duration(self) -> float:
+        return sum(m.duration for m in self.media)
 
     def public(self) -> dict[str, Any]:
         d = asdict(self)
-        d["media"] = {k: v for k, v in (d["media"] or {}).items() if k != "path"} or None
+        del d["media"]
+        offsets = source_offsets([m.duration for m in self.media])
+        d["sources"] = [
+            {"name": name, "offset": off, "duration": m.duration, "width": m.width,
+             "height": m.height, "has_audio": m.has_audio}
+            for name, m, off in zip(self.names, self.media, offsets)
+        ]
+        d["total_duration"] = self.total_duration
         return d
 
 
@@ -53,19 +65,28 @@ class JobManager:
     def job_dir(self, job_id: str) -> Path:
         return self._root / job_id
 
-    def source_path(self, job_id: str) -> Path:
-        return self.job_dir(job_id) / "source.bin"
+    def source_path(self, job_id: str, index: int) -> Path:
+        return self.job_dir(job_id) / "sources" / f"{index:03d}.bin"
 
     def output_path(self, job_id: str) -> Path:
         return self.job_dir(job_id) / "output.mp4"
 
     # ---- public API --------------------------------------------------------------------------
-    def create(self, stream: BinaryIO, profile: str, target_duration: float | None, query: str | None) -> Job:
+    def create(
+        self, files: list[tuple[str, BinaryIO]], profile: str, target_duration: float, query: str | None,
+    ) -> Job:
+        """``files`` are (name, stream) pairs in the order they are edited together."""
+        if not files:
+            raise ValueError("영상을 하나 이상 업로드하세요")
         self._profiles.get(profile)  # fail fast on unknown profile
-        job = Job(uuid.uuid4().hex[:12], profile, target_duration, (query or "").strip() or None)
-        self.job_dir(job.id).mkdir(parents=True)
-        with self.source_path(job.id).open("wb") as f:
-            shutil.copyfileobj(stream, f, length=1024 * 1024)
+        job = Job(
+            uuid.uuid4().hex[:12], profile, target_duration, (query or "").strip() or None,
+            names=[name or f"영상 {i + 1}" for i, (name, _) in enumerate(files)],
+        )
+        (self.job_dir(job.id) / "sources").mkdir(parents=True)
+        for i, (_, stream) in enumerate(files):
+            with self.source_path(job.id, i).open("wb") as f:
+                shutil.copyfileobj(stream, f, length=1024 * 1024)
         self._save(job)
         self._pool.submit(self._run_analysis, job.id)
         return job
@@ -76,12 +97,15 @@ class JobManager:
         except KeyError:
             raise KeyError(f"Unknown job: {job_id}") from None
 
-    def replan(self, job_id: str, profile: str | None, target_duration: float | None, query: str | None) -> Job:
+    def replan(
+        self, job_id: str, profile: str | None, target_duration: float | None, query: str | None,
+    ) -> Job:
         job = self._require_idle(job_id)
         if profile:
             self._profiles.get(profile)
             job.profile = profile
-        job.target_duration = target_duration
+        if target_duration is not None:
+            job.target_duration = target_duration
         if query is not None and (query.strip() or None) != job.query:
             job.query = query.strip() or None
             self._update(job, status="queued", progress=0.0, plan=None)
@@ -92,14 +116,9 @@ class JobManager:
 
     def start_render(self, job_id: str, clips: list[Clip]) -> Job:
         job = self._require_idle(job_id)
-        profile = self._profiles.get(job.profile).with_overrides(job.target_duration)
-        total = sum(c.duration for c in clips)
         if not clips:
             raise ValueError("클립을 하나 이상 선택하세요")
-        if total > profile.hard_max_duration + 0.5:
-            raise ValueError(f"총 길이가 최대 {profile.hard_max_duration / 60:.0f}분을 초과합니다")
-        assert job.media is not None
-        if any(c.start < 0 or c.end > job.media.duration + 0.5 or c.duration <= 0 for c in clips):
+        if any(c.start < 0 or c.end > job.total_duration + 0.5 or c.duration <= 0 for c in clips):
             raise ValueError("클립 구간이 영상 범위를 벗어났습니다")
         self._update(job, status="rendering", progress=0.0, error=None)
         self._pool.submit(self._run_render, job.id, clips)
@@ -110,10 +129,11 @@ class JobManager:
         job = self._jobs[job_id]
         try:
             self._update(job, status="analyzing", progress=0.0)
-            media = ffmpeg.probe(self.source_path(job_id))
-            self._update(job, media=media)
+            if not job.media:
+                media = [ffmpeg.probe(self.source_path(job_id, i)) for i in range(len(job.names))]
+                self._update(job, media=media)
             timeline = self._pipeline.analyze(
-                media, job.query, lambda _s, p: self._update(job, progress=p)
+                job.media, job.query, lambda _s, p: self._update(job, progress=p), labels=job.names,
             )
             self._timeline_path(job_id).write_text(json.dumps(timeline.to_dict()), encoding="utf-8")
             self._update(job, status="planned", progress=1.0, plan=self._make_plan(job).to_dict())
@@ -124,7 +144,6 @@ class JobManager:
         job = self._jobs[job_id]
         try:
             profile = self._profiles.get(job.profile).with_overrides(job.target_duration)
-            assert job.media is not None
             self._pipeline.render(
                 job.media, clips, profile, self.output_path(job_id),
                 lambda _s, p: self._update(job, progress=p),
@@ -163,7 +182,9 @@ class JobManager:
     def _restore(self) -> None:
         for path in self._root.glob("*/job.json"):
             data = json.loads(path.read_text(encoding="utf-8"))
-            data["media"] = MediaInfo(**data["media"]) if data.get("media") else None
+            if not isinstance(data.get("media"), list) or "names" not in data:
+                continue  # job saved by the old single-video version: not loadable any more
+            data["media"] = [MediaInfo(**m) for m in data["media"]]
             job = Job(**data)
             if job.status in ACTIVE:  # interrupted by a restart
                 job.status, job.error = "failed", "서버 재시작으로 작업이 중단되었습니다"

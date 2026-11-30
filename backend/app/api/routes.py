@@ -44,15 +44,15 @@ def list_profiles(request: Request):
 
 @router.post("/jobs", status_code=201)
 def create_job(
-    file: UploadFile = File(...),
-    profile: str = Form("longform_highlight"),
-    target_duration: float | None = Form(None),
+    files: list[UploadFile] = File(...),  # edited together in this order
+    profile: str = Form("landscape"),
+    target_duration: float = Form(..., gt=0),
     query: str | None = Form(None),
     manager: JobManager = Depends(jobs),
 ):
     try:
-        return manager.create(file.file, profile, target_duration, query).public()
-    except KeyError as exc:
+        return manager.create([(f.filename or "", f.file) for f in files], profile, target_duration, query).public()
+    except (KeyError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from None
 
 
@@ -84,10 +84,12 @@ def render(job_id: str, body: RenderIn, manager: JobManager = Depends(jobs)):
         raise HTTPException(409, str(exc)) from None
 
 
-@router.get("/jobs/{job_id}/source")
-def source(job_id: str, manager: JobManager = Depends(jobs)):
-    _job_or_404(manager, job_id)
-    return FileResponse(manager.source_path(job_id), media_type="video/mp4")
+@router.get("/jobs/{job_id}/sources/{index}")
+def source(job_id: str, index: int, manager: JobManager = Depends(jobs)):
+    job = _job_or_404(manager, job_id)
+    if not 0 <= index < len(job.names):
+        raise HTTPException(404, "원본 영상을 찾을 수 없습니다")
+    return FileResponse(manager.source_path(job_id, index), media_type="video/mp4")
 
 
 @router.get("/jobs/{job_id}/output")

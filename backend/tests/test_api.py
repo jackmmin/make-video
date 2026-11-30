@@ -25,19 +25,25 @@ def wait_for(client, job_id, *states, timeout=120):
 
 
 def test_full_flow_upload_plan_render_download(client, sample_video):
-    assert {p["name"] for p in client.get("/api/profiles").json()} >= {"longform_highlight"}
+    assert {p["label"] for p in client.get("/api/profiles").json()} == {"16:9", "9:16"}
 
-    with sample_video.open("rb") as f:
-        res = client.post(
-            "/api/jobs", files={"file": ("sample.mp4", f, "video/mp4")},
-            data={"profile": "longform_highlight", "target_duration": "20"},
-        )
+    data = sample_video.read_bytes()
+    res = client.post(
+        "/api/jobs",
+        files=[("files", ("b.mp4", data, "video/mp4")), ("files", ("a.mp4", data, "video/mp4"))],
+        data={"profile": "landscape", "target_duration": "20"},
+    )
     assert res.status_code == 201
     job_id = res.json()["id"]
 
     job = wait_for(client, job_id, "planned")
     assert job["status"] == "planned", job.get("error")
-    assert job["plan"]["clips"] and "path" not in job["media"]
+    assert [s["name"] for s in job["sources"]] == ["b.mp4", "a.mp4"]  # upload order is edit order
+    assert job["sources"][1]["offset"] == pytest.approx(job["sources"][0]["duration"])
+    assert job["total_duration"] == pytest.approx(2 * job["sources"][0]["duration"])
+    assert job["plan"]["clips"] and "media" not in job
+    assert client.get(f"/api/jobs/{job_id}/sources/1").status_code == 200
+    assert client.get(f"/api/jobs/{job_id}/sources/2").status_code == 404
 
     # cheap re-plan on the cached analysis with a different budget
     replanned = client.post(f"/api/jobs/{job_id}/plan", json={"target_duration": 12}).json()
@@ -54,5 +60,14 @@ def test_full_flow_upload_plan_render_download(client, sample_video):
 def test_unknown_job_and_profile(client, sample_video):
     assert client.get("/api/jobs/nope").status_code == 404
     with sample_video.open("rb") as f:
-        res = client.post("/api/jobs", files={"file": ("a.mp4", f, "video/mp4")}, data={"profile": "bogus"})
+        res = client.post(
+            "/api/jobs", files={"files": ("a.mp4", f, "video/mp4")},
+            data={"profile": "bogus", "target_duration": "60"},
+        )
     assert res.status_code == 400
+
+
+def test_target_duration_is_required(client, sample_video):
+    with sample_video.open("rb") as f:
+        res = client.post("/api/jobs", files={"files": ("a.mp4", f, "video/mp4")}, data={"profile": "landscape"})
+    assert res.status_code == 422

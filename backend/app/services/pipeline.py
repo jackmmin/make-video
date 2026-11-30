@@ -16,6 +16,11 @@ ProgressCallback = Callable[[str, float], None]
 _QUERY_FEATURES = {"semantic", "keyword"}
 
 
+def _fmt(seconds: float) -> str:
+    m, s = divmod(int(round(seconds)), 60)
+    return f"{m}분 {s}초" if m else f"{s}초"
+
+
 class HighlightPipeline:
     """Facade over analyze → plan → render. Planning is cheap and reruns on a cached Timeline."""
 
@@ -31,8 +36,21 @@ class HighlightPipeline:
         self._generator = generator or CandidateGenerator()
         self._selector = selector or GreedySelector()
 
-    def analyze(self, media: MediaInfo, query: str | None, progress: ProgressCallback | None = None) -> Timeline:
-        return self._analyzer.analyze(media, query, progress)
+    def analyze(
+        self, media: MediaInfo | Sequence[MediaInfo], query: str | None,
+        progress: ProgressCallback | None = None, labels: Sequence[str] | None = None,
+    ) -> Timeline:
+        """Analyze each source, then join them into one virtual timeline (upload order)."""
+        medias = [media] if isinstance(media, MediaInfo) else list(media)
+        report = progress or (lambda *_: None)
+        total = sum(m.duration for m in medias) or 1.0
+        parts: list[Timeline] = []
+        done = 0.0
+        for m in medias:
+            base, share = done, m.duration / total
+            parts.append(self._analyzer.analyze(m, query, lambda s, p: report(s, base + p * share)))
+            done += share
+        return Timeline.concat(parts, list(labels) if labels else None)
 
     def plan(self, timeline: Timeline, profile: EditProfile, query: str | None = None) -> Plan:
         calculator = ScoreCalculator(profile.weights)
@@ -44,12 +62,18 @@ class HighlightPipeline:
         warnings = list(timeline.warnings)
         if query and not (_QUERY_FEATURES & calculator.active_weights(timeline).keys()):
             warnings.append("검색 조건은 faster-whisper 또는 CLIP 플러그인이 설치되어야 반영됩니다 (현재 무시됨)")
+        total = sum(c.duration for c in ordered)
         if not ordered:
-            warnings.append("조건에 맞는 장면을 찾지 못했습니다")
+            warnings.append("쓸만한 장면을 찾지 못했습니다")
+        elif profile.target_duration - total > profile.clip_min:
+            warnings.append(
+                f"쓸만한 장면이 {_fmt(total)} 분량이라 목표({_fmt(profile.target_duration)})보다 짧게 편집했습니다"
+            )
         return Plan(profile=profile.name, clips=ordered, warnings=warnings)
 
     def render(
-        self, media: MediaInfo, clips: Sequence[Clip], profile: EditProfile, output: Path,
+        self, media: MediaInfo | Sequence[MediaInfo], clips: Sequence[Clip], profile: EditProfile, output: Path,
         progress: ProgressCallback | None = None,
     ) -> Path:
-        return self._renderer.render(media, clips, profile, output, progress)
+        medias = [media] if isinstance(media, MediaInfo) else list(media)
+        return self._renderer.render(medias, clips, profile, output, progress)

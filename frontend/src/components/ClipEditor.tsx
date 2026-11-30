@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, Clip, fmtTime, Job, Profile } from "../api";
+import { api, Clip, fmtTime, Job, Profile, sourceAt } from "../api";
+import { DurationInput } from "./DurationInput";
 
 interface Props {
   job: Job;
@@ -11,31 +12,40 @@ interface EditableClip extends Clip {
   enabled: boolean;
 }
 
+/** Clip times are on the combined timeline (all sources back to back); the player shows one source at a time. */
 export function ClipEditor({ job, profiles, onJob }: Props) {
   const video = useRef<HTMLVideoElement>(null);
-  const stopAt = useRef<number | null>(null);
+  const stopAt = useRef<number | null>(null); // local time in the current source
+  const pendingSeek = useRef<number | null>(null);
+  const [current, setCurrent] = useState(0);
   const [clips, setClips] = useState<EditableClip[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [minutes, setMinutes] = useState((job.target_duration ?? 600) / 60);
+  const [target, setTarget] = useState<number | null>(job.target_duration);
   const [query, setQuery] = useState(job.query ?? "");
 
-  const profile = profiles.find((p) => p.name === job.profile);
-  const maxSec = profile?.hard_max_duration ?? 900;
-  const sourceDuration = job.media?.duration ?? 1;
+  const sources = job.sources;
+  const totalDuration = job.total_duration || 1;
+  const ratio = profiles.find((p) => p.name === job.profile)?.label ?? "";
 
   useEffect(() => {
     setClips((job.plan?.clips ?? []).map((c) => ({ ...c, enabled: true })));
   }, [job.plan]);
 
   const total = useMemo(() => clips.filter((c) => c.enabled).reduce((s, c) => s + (c.end - c.start), 0), [clips]);
-  const overLimit = total > maxSec + 0.5;
 
   const play = (c: Clip) => {
+    const i = sourceAt(sources, c.start);
+    const local = c.start - sources[i].offset;
+    stopAt.current = Math.min(c.end, sources[i].offset + sources[i].duration) - sources[i].offset;
+    if (i !== current) {
+      pendingSeek.current = local; // applied once the other file has loaded
+      setCurrent(i);
+      return;
+    }
     const v = video.current;
     if (!v) return;
-    v.currentTime = c.start;
-    stopAt.current = c.end;
+    v.currentTime = local;
     void v.play();
   };
 
@@ -56,11 +66,27 @@ export function ClipEditor({ job, profiles, onJob }: Props) {
 
   return (
     <section className="card">
-      <h2>2. 장면 검토 · 편집</h2>
+      <h2>2. 장면 검토 · 편집 <small>({ratio})</small></h2>
       {job.plan?.warnings.map((w) => <p key={w} className="warn">⚠ {w}</p>)}
 
+      {sources.length > 1 && (
+        <div className="segmented sources">
+          {sources.map((s, i) => (
+            <button key={i} className={i === current ? "on" : ""} onClick={() => setCurrent(i)} title={s.name}>
+              {i + 1}. {s.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       <video
-        ref={video} controls src={api.sourceUrl(job.id)}
+        ref={video} controls src={api.sourceUrl(job.id, current)}
+        onLoadedMetadata={(e) => {
+          if (pendingSeek.current === null) return;
+          e.currentTarget.currentTime = pendingSeek.current;
+          pendingSeek.current = null;
+          void e.currentTarget.play();
+        }}
         onTimeUpdate={(e) => {
           if (stopAt.current !== null && e.currentTarget.currentTime >= stopAt.current) {
             e.currentTarget.pause();
@@ -69,36 +95,43 @@ export function ClipEditor({ job, profiles, onJob }: Props) {
         }}
       />
 
-      <div className="timeline" title="원본 영상에서 선택된 구간">
+      <div className="timeline" title="전체 원본(업로드 순서로 이어 붙임)에서 선택된 구간">
+        {sources.slice(1).map((s) => (
+          <div key={s.offset} className="junction" style={{ left: `${(s.offset / totalDuration) * 100}%` }} />
+        ))}
         {clips.map((c, i) => (
           <div
             key={i} className={c.enabled ? "seg" : "seg off"}
-            style={{ left: `${(c.start / sourceDuration) * 100}%`, width: `${Math.max(0.3, ((c.end - c.start) / sourceDuration) * 100)}%` }}
+            style={{ left: `${(c.start / totalDuration) * 100}%`, width: `${Math.max(0.3, ((c.end - c.start) / totalDuration) * 100)}%` }}
             onClick={() => play(c)}
           />
         ))}
       </div>
 
       <div className="replan">
-        <label>
-          목표 {minutes.toFixed(1)}분
-          <input type="range" min={1} max={maxSec / 60} step={0.5} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} />
-        </label>
+        <div className="field">
+          목표 길이
+          <DurationInput seconds={target} onChange={setTarget} />
+        </div>
         <input type="text" value={query} placeholder="찾고 싶은 장면" onChange={(e) => setQuery(e.target.value)} />
-        <button disabled={busy} onClick={() => guarded(() => api.replan(job.id, { target_duration: minutes * 60, query }))}>
+        <button
+          disabled={busy || !target}
+          onClick={() => guarded(() => api.replan(job.id, { target_duration: target ?? undefined, query }))}
+        >
           다시 선별
         </button>
       </div>
 
       <table>
-        <thead><tr><th /><th>#</th><th>시작</th><th>끝</th><th>길이</th><th>점수</th><th /></tr></thead>
+        <thead><tr><th /><th>#</th>{sources.length > 1 && <th>영상</th>}<th>시작</th><th>끝</th><th>길이</th><th>점수</th><th /></tr></thead>
         <tbody>
           {clips.map((c, i) => (
             <tr key={`${c.start}-${i}`} className={c.enabled ? "" : "off"}>
               <td><input type="checkbox" checked={c.enabled} onChange={(e) => patch(i, { enabled: e.target.checked })} /></td>
               <td>{i + 1}</td>
+              {sources.length > 1 && <td>{sourceAt(sources, c.start) + 1}</td>}
               <td><TimeInput value={c.start} max={c.end - 1} onChange={(start) => patch(i, { start })} /></td>
-              <td><TimeInput value={c.end} min={c.start + 1} max={sourceDuration} onChange={(end) => patch(i, { end })} /></td>
+              <td><TimeInput value={c.end} min={c.start + 1} max={totalDuration} onChange={(end) => patch(i, { end })} /></td>
               <td>{(c.end - c.start).toFixed(0)}s</td>
               <td><span className="bar"><i style={{ width: `${Math.min(100, c.score * 100)}%` }} /></span></td>
               <td><button className="link" onClick={() => play(c)}>▶</button></td>
@@ -107,13 +140,12 @@ export function ClipEditor({ job, profiles, onJob }: Props) {
         </tbody>
       </table>
 
-      <p className={overLimit ? "error" : ""}>
-        선택된 총 길이 <b>{fmtTime(total)}</b> / 최대 {fmtTime(maxSec)}
-        {overLimit && " — 초과: 클립을 줄여주세요"}
+      <p>
+        선택된 총 길이 <b>{fmtTime(total)}</b> / 목표 {fmtTime(job.target_duration)} · 원본 전체 {fmtTime(totalDuration)}
       </p>
       {error && <p className="error">{error}</p>}
       <button
-        className="primary" disabled={busy || overLimit || total <= 0}
+        className="primary" disabled={busy || total <= 0}
         onClick={() => guarded(() => api.render(job.id, clips.filter((c) => c.enabled).map(({ start, end, score }) => ({ start, end, score }))))}
       >
         최종 영상 렌더링

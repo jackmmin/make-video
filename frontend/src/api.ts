@@ -13,25 +13,42 @@ export interface Plan {
 
 export type JobStatus = "queued" | "analyzing" | "planned" | "rendering" | "done" | "failed";
 
+export interface Source {
+  name: string;
+  offset: number; // start on the combined timeline (sources play back to back)
+  duration: number;
+  width: number;
+  height: number;
+  has_audio: boolean;
+}
+
 export interface Job {
   id: string;
   profile: string;
-  target_duration: number | null;
+  target_duration: number;
   query: string | null;
+  names: string[];
   status: JobStatus;
   progress: number;
   error: string | null;
-  media: { duration: number; width: number; height: number; has_audio: boolean } | null;
+  sources: Source[];
+  total_duration: number;
   plan: Plan | null;
 }
 
 export interface Profile {
   name: string;
   label: string;
-  description: string;
-  target_duration: number;
-  hard_max_duration: number;
+  width: number;
+  height: number;
 }
+
+/** Index of the source that contains combined time `t`. */
+export const sourceAt = (sources: Source[], t: number): number => {
+  let i = 0;
+  while (i + 1 < sources.length && t >= sources[i + 1].offset) i++;
+  return i;
+};
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -54,15 +71,15 @@ export const api = {
   replan: (id: string, body: { profile?: string; target_duration?: number; query?: string }) =>
     request<Job>(`/api/jobs/${id}/plan`, json(body)),
   render: (id: string, clips: Clip[]) => request<Job>(`/api/jobs/${id}/render`, json({ clips })),
-  sourceUrl: (id: string) => `/api/jobs/${id}/source`,
+  sourceUrl: (id: string, index: number) => `/api/jobs/${id}/sources/${index}`,
   outputUrl: (id: string, download = false) => `/api/jobs/${id}/output${download ? "?download=true" : ""}`,
 
-  /** Upload with progress (fetch cannot report upload progress). */
-  upload(file: File, fields: Record<string, string>, onProgress: (p: number) => void): Promise<Job> {
+  /** Upload with progress (fetch cannot report upload progress). Files are edited in this order. */
+  upload(files: File[], fields: Record<string, string>, onProgress: (p: number) => void): Promise<Job> {
     return new Promise((resolve, reject) => {
       const form = new FormData();
       Object.entries(fields).forEach(([k, v]) => v && form.append(k, v));
-      form.append("file", file);
+      files.forEach((f) => form.append("files", f));
       const xhr = new XMLHttpRequest();
       xhr.open("POST", "/api/jobs");
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
