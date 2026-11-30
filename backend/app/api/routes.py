@@ -111,11 +111,14 @@ def render(job_id: str, body: RenderIn, manager: JobManager = Depends(jobs)):
 
 
 @router.get("/jobs/{job_id}/sources/{index}")
-def source(job_id: str, index: int, manager: JobManager = Depends(jobs)):
+def source(job_id: str, index: int, download: bool = False, manager: JobManager = Depends(jobs)):
     job = _job_or_404(manager, job_id)
     if not 0 <= index < len(job.names):
         raise HTTPException(404, "원본 영상을 찾을 수 없습니다")
-    return FileResponse(manager.source_path(job_id, index), media_type="video/mp4")
+    return FileResponse(
+        manager.source_path(job_id, index), media_type="video/mp4",
+        filename=job.names[index] if download else None,  # original file name on download
+    )
 
 
 @router.get("/jobs/{job_id}/output")

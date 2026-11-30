@@ -25,7 +25,6 @@ button.link { background: none; color: var(--accent); padding: 2px 8px; }
 video { width: 100%; border-radius: 8px; background: #000; max-height: 480px; }
 progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .error { color: var(--err); margin: 0; } .warn { color: var(--warn); margin: 0; }
-.timeline { position: relative; height: 22px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .seg { position: absolute; top: 0; bottom: 0; background: var(--accent); opacity: .85; cursor: pointer; }
 .seg.off { background: var(--muted); opacity: .3; }
 .replan { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; }
@@ -61,3 +60,20 @@ button.job small, button.job progress { grid-column: 1 / -1; }
 .status.planned { background: var(--warn); color: #111; }
 .status.done { background: #2f9e5b; color: #fff; }
 .status.failed { background: var(--err); color: #fff; }
+.player { display: grid; gap: 6px; background: #000; border-radius: 8px; overflow: hidden; }
+.player video { border-radius: 0; cursor: pointer; }
+.player:fullscreen { display: flex; flex-direction: column; justify-content: center; }
+.player:fullscreen video { max-height: none; flex: 1; min-height: 0; }
+.controls { display: grid; gap: 6px; padding: 0 10px 8px; }
+.control-row { display: flex; align-items: center; gap: 8px; }
+.control-row .spacer { flex: 1; }
+.clock { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); }
+select.speed { padding: 3px 6px; font-size: 13px; }
+.control-row .btn.icon { padding: 2px 8px; font-size: 12px; }
+.seekbar { position: relative; height: 22px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; touch-action: none; user-select: none; }
+.seekbar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.seekbar .seg { pointer-events: none; }
+.seg.active { background: #8fb6ff; opacity: 1; box-shadow: 0 0 0 1px #fff inset; }
+.playhead { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; background: #fff; border-radius: 2px; box-shadow: 0 0 0 1px #000; pointer-events: none; }
+.playhead::before { content: ""; position: absolute; top: -3px; left: -4px; width: 11px; height: 11px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px #000; }
+tr.playing td { background: rgba(79, 140, 255, .18); }

@@ -44,6 +44,8 @@ def test_full_flow_upload_plan_render_download(client, sample_video):
     assert job["plan"]["clips"] and "media" not in job
     assert client.get(f"/api/jobs/{job_id}/sources/1").status_code == 200
     assert client.get(f"/api/jobs/{job_id}/sources/2").status_code == 404
+    dl = client.get(f"/api/jobs/{job_id}/sources/0?download=true")
+    assert dl.status_code == 200 and "b.mp4" in dl.headers["content-disposition"]
 
     # cheap re-plan on the cached analysis with a different budget
     replanned = client.post(f"/api/jobs/{job_id}/plan", json={"target_duration": 12}).json()

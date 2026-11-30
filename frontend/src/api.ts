@@ -92,7 +92,8 @@ export const api = {
   replan: (id: string, body: { profile?: string; target_duration?: number; query?: string }) =>
     request<Job>(`/api/jobs/${id}/plan`, json(body)),
   render: (id: string, clips: Clip[]) => request<Job>(`/api/jobs/${id}/render`, json({ clips })),
-  sourceUrl: (id: string, index: number) => `/api/jobs/${id}/sources/${index}`,
+  sourceUrl: (id: string, index: number, download = false) =>
+    `/api/jobs/${id}/sources/${index}${download ? "?download=true" : ""}`,
   outputUrl: (id: string, download = false) => `/api/jobs/${id}/output${download ? "?download=true" : ""}`,
 
   /** Upload with progress (fetch cannot report upload progress). Files are edited in this order. */
