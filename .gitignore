@@ -7,3 +7,24 @@ node_modules/
 frontend/dist/
 *.log
 .DS_Store
+venv/
+env/
+
+# Secrets / credentials (never push)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.*
+credentials*.json
+
+# Local / device-specific settings
+.claude/settings.local.json
+*.local.json
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
