@@ -30,9 +30,14 @@ def repo_url() -> str:
 def main() -> None:
     git("fetch", "--quiet", "origin")
     sep = "\x1f"
-    lines = git("log", BRANCH, "-n", str(COUNT * 4), "--date=short", f"--format=%H{sep}%h{sep}%ad{sep}%s").splitlines()
-    commits = [line.split(sep) for line in lines]
-    commits = [c for c in commits if c[3] != README_SUBJECT and c[3] not in LEGACY_README_SUBJECTS][:COUNT]
+    # %ct = commit time in unix seconds: pick the newest by actual time, not by git log's traversal order
+    # (which can differ after merges/rebases). Only the date is shown in the table.
+    lines = git("log", BRANCH, "-n", str(COUNT * 20), "--date=short",
+                f"--format=%ct{sep}%H{sep}%h{sep}%ad{sep}%s").splitlines()
+    rows_raw = [line.split(sep) for line in lines]
+    rows_raw = [r for r in rows_raw if r[4] != README_SUBJECT and r[4] not in LEGACY_README_SUBJECTS]
+    rows_raw.sort(key=lambda r: int(r[0]), reverse=True)
+    commits = [r[1:] for r in rows_raw[:COUNT]]
 
     url = repo_url()
     rows = "\n".join(
