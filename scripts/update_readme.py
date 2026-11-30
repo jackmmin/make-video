@@ -11,7 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BRANCH = "origin/main"
 COUNT = 5
-README_SUBJECT = "Update README commit history"
+README_SUBJECT = "README 커밋 이력 갱신"
+LEGACY_README_SUBJECTS = {"Update README commit history"}  # earlier English subject
 
 
 def git(*args: str) -> str:
@@ -31,7 +32,7 @@ def main() -> None:
     sep = "\x1f"
     lines = git("log", BRANCH, "-n", str(COUNT * 4), "--date=short", f"--format=%H{sep}%h{sep}%ad{sep}%s").splitlines()
     commits = [line.split(sep) for line in lines]
-    commits = [c for c in commits if c[3] != README_SUBJECT][:COUNT]
+    commits = [c for c in commits if c[3] != README_SUBJECT and c[3] not in LEGACY_README_SUBJECTS][:COUNT]
 
     url = repo_url()
     rows = "\n".join(
