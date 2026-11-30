@@ -4,10 +4,10 @@
 
 | 날짜 | 내용 | 커밋 |
 |---|---|---|
-| 2026-11-30 | Add script that rewrites README with the latest remote commits | [`87e5802`](https://github.com/jackmmin/make-video/commit/87e5802f171845a56ec9dedf609ddcee152d0433) |
-| 2026-11-30 | Limit uploads to 20 videos and 5 GB per video | [`bf4e847`](https://github.com/jackmmin/make-video/commit/bf4e847507184a9949cbd72b8fe55cddcd667b63) |
-| 2026-11-30 | Edit multiple videos together with aspect-ratio presets and quality floor | [`6a75d89`](https://github.com/jackmmin/make-video/commit/6a75d89fd207ce3c37dcbdadce04e5aed1084427) |
-| 2026-11-30 | Remove GitHub Actions CI workflow | [`8242a5d`](https://github.com/jackmmin/make-video/commit/8242a5d0368a6ee1645b58fa0235ec302dff8f1c) |
-| 2026-11-30 | Ignore secrets and local/device-specific files | [`f6fa264`](https://github.com/jackmmin/make-video/commit/f6fa2645b9059c8a6fa680bcdf0aff564bef7e76) |
+| 2026-11-30 | README 최근 커밋을 실제 커밋 시각 기준으로 선택 | [`00d1990`](https://github.com/jackmmin/make-video/commit/00d1990197ddf3dd1a7bbcd3425698d112e665e3) |
+| 2026-11-30 | README 갱신 커밋 제목을 한글로 변경 | [`f510545`](https://github.com/jackmmin/make-video/commit/f510545bacd16228c0a72be27c9ce549bfde7372) |
+| 2026-11-30 | Custom player with highlight-aware seek bars in the clip editor | [`926b9e8`](https://github.com/jackmmin/make-video/commit/926b9e802a6feaca0097725da021e9d1f529afc8) |
+| 2026-11-30 | Use job.json mtime as created_at for jobs saved before it existed | [`49932c3`](https://github.com/jackmmin/make-video/commit/49932c34e764ca629ffa8dd1f0bb0771147ca58a) |
+| 2026-11-30 | Show all jobs in a job list so running work is never lost | [`f6599d0`](https://github.com/jackmmin/make-video/commit/f6599d005f139a0aae43622073e6c184babdd850) |
 
 이전 이력은 [전체 커밋 목록](https://github.com/jackmmin/make-video/commits/main)에서 볼 수 있습니다.
