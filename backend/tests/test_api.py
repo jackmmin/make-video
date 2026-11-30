@@ -108,3 +108,20 @@ def test_target_duration_is_required(client, sample_video):
     with sample_video.open("rb") as f:
         res = client.post("/api/jobs", files={"files": ("a.mp4", f, "video/mp4")}, data={"profile": "landscape"})
     assert res.status_code == 422
+
+
+def test_delete_job_removes_all_files(client, sample_video, tmp_path):
+    data = sample_video.read_bytes()
+    form = {"profile": "landscape", "target_duration": "20"}
+    job_id = client.post("/api/jobs", files=[("files", ("x.mp4", data, "video/mp4"))], data=form).json()["id"]
+    job_dir = tmp_path / "jobs" / job_id
+    if client.get(f"/api/jobs/{job_id}").json()["status"] in ("queued", "analyzing"):
+        assert client.delete(f"/api/jobs/{job_id}").status_code == 409  # busy jobs are kept
+
+    assert wait_for(client, job_id, "planned")["status"] == "planned"
+    assert (job_dir / "timeline.json").exists()
+    assert client.delete(f"/api/jobs/{job_id}").status_code == 204
+    assert not job_dir.exists() and list((tmp_path / "jobs").iterdir()) == []
+    assert client.get(f"/api/jobs/{job_id}").status_code == 404
+    assert all(j["id"] != job_id for j in client.get("/api/jobs").json())
+    assert client.delete(f"/api/jobs/{job_id}").status_code == 404

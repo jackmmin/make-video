@@ -87,6 +87,7 @@ export default function App() {
         profiles={profiles}
         refreshKey={`${job?.id}-${job?.status}`}
         onOpen={open}
+        onDeleted={(id) => { if (id === job?.id) reset(); }}
       />
     </main>
   );

@@ -17,6 +17,7 @@ from .pipeline import HighlightPipeline
 
 # queued → analyzing → planned → rendering → done   (any → failed)
 ACTIVE = {"queued", "analyzing", "rendering"}
+TRASH_PREFIX = ".deleted-"  # job folders being removed; leftovers are cleaned up on start
 
 
 @dataclass(slots=True)
@@ -117,6 +118,22 @@ class JobManager:
             return self._jobs[job_id]
         except KeyError:
             raise KeyError(f"Unknown job: {job_id}") from None
+
+    def delete(self, job_id: str) -> None:
+        """Remove a finished job and every file it produced (sources, analysis, output)."""
+        job = self.get(job_id)
+        with self._lock:
+            if job.status in ACTIVE or job_id in self._pending or job_id == self._running:
+                raise RuntimeError("진행 중인 작업은 삭제할 수 없습니다")
+            # rename first: it fails as a whole if a file is still open (e.g. being streamed),
+            # so the job is either fully kept or fully gone
+            trash = self._root / f"{TRASH_PREFIX}{job_id}"
+            try:
+                self.job_dir(job_id).rename(trash)
+            except OSError:
+                raise RuntimeError("파일을 사용 중이라 삭제할 수 없습니다. 잠시 후 다시 시도하세요") from None
+            del self._jobs[job_id]
+        shutil.rmtree(trash, ignore_errors=True)
 
     def replan(
         self, job_id: str, profile: str | None, target_duration: float | None, query: str | None,
@@ -219,6 +236,8 @@ class JobManager:
         (self.job_dir(job.id) / "job.json").write_text(json.dumps(asdict(job)), encoding="utf-8")
 
     def _restore(self) -> None:
+        for leftover in self._root.glob(f"{TRASH_PREFIX}*"):
+            shutil.rmtree(leftover, ignore_errors=True)
         for path in self._root.glob("*/job.json"):
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data.get("media"), list) or "names" not in data:

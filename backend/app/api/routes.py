@@ -87,6 +87,15 @@ def get_job(job_id: str, manager: JobManager = Depends(jobs)):
     return manager.describe(_job_or_404(manager, job_id))
 
 
+@router.delete("/jobs/{job_id}", status_code=204)
+def delete_job(job_id: str, manager: JobManager = Depends(jobs)):
+    _job_or_404(manager, job_id)
+    try:
+        manager.delete(job_id)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
 @router.post("/jobs/{job_id}/plan")
 def replan(job_id: str, body: PlanIn, manager: JobManager = Depends(jobs)):
     _job_or_404(manager, job_id)

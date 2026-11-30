@@ -70,6 +70,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     const body = await res.json().catch(() => ({}));
     throw new Error(typeof body.detail === "string" ? body.detail : `요청 실패 (${res.status})`);
   }
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
@@ -89,6 +90,7 @@ export const api = {
   limits: () => request<Limits>("/api/limits"),
   getJob: (id: string) => request<Job>(`/api/jobs/${id}`),
   listJobs: () => request<JobSummary[]>("/api/jobs"),
+  deleteJob: (id: string) => request<void>(`/api/jobs/${id}`, { method: "DELETE" }),
   replan: (id: string, body: { profile?: string; target_duration?: number; query?: string }) =>
     request<Job>(`/api/jobs/${id}/plan`, json(body)),
   render: (id: string, clips: Clip[]) => request<Job>(`/api/jobs/${id}/render`, json({ clips })),
