@@ -50,3 +50,14 @@ tr.off td { opacity: .4; }
 .files .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.icon { padding: 2px 8px; font-size: 12px; }
 .junction { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--warn); opacity: .8; }
+.jobs { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+button.job { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; text-align: left; background: var(--bg); border: 1px solid var(--line); padding: 10px 12px; }
+button.job:hover { border-color: var(--accent); }
+button.job.current { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+button.job small, button.job progress { grid-column: 1 / -1; }
+.job-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.status { font-size: 13px; padding: 1px 8px; border-radius: 999px; background: var(--line); white-space: nowrap; }
+.status.analyzing, .status.rendering { background: var(--accent); color: #fff; }
+.status.planned { background: var(--warn); color: #111; }
+.status.done { background: #2f9e5b; color: #fff; }
+.status.failed { background: var(--err); color: #fff; }

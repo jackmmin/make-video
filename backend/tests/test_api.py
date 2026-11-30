@@ -57,6 +57,24 @@ def test_full_flow_upload_plan_render_download(client, sample_video):
     assert out.status_code == 200 and len(out.content) > 1000
 
 
+def test_job_list_newest_first_with_queue_position(client, sample_video):
+    data = sample_video.read_bytes()
+    form = {"profile": "portrait", "target_duration": "20"}
+    first = client.post("/api/jobs", files=[("files", ("one.mp4", data, "video/mp4"))], data=form).json()
+    second = client.post("/api/jobs", files=[("files", ("two.mp4", data, "video/mp4"))], data=form).json()
+    # one worker: while the first job is still busy, the second waits behind it
+    if client.get(f"/api/jobs/{first['id']}").json()["status"] in ("queued", "analyzing"):
+        assert second["status"] == "queued" and second["queue_ahead"] >= 1
+
+    listed = client.get("/api/jobs").json()
+    assert [j["id"] for j in listed][:2] == [second["id"], first["id"]]
+    assert all("plan" not in j for j in listed)
+    assert listed[0]["names"] == ["two.mp4"] and listed[0]["created_at"] > 0
+
+    for job_id in (first["id"], second["id"]):
+        assert wait_for(client, job_id, "planned")["queue_ahead"] is None
+
+
 def test_unknown_job_and_profile(client, sample_video):
     assert client.get("/api/jobs/nope").status_code == 404
     with sample_video.open("rb") as f:

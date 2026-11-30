@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -30,6 +31,7 @@ class Job:
     error: str | None = None
     media: list[MediaInfo] = field(default_factory=list)  # one per source, same order as names
     plan: dict[str, Any] | None = None
+    created_at: float = 0.0  # unix seconds
 
     @property
     def total_duration(self) -> float:
@@ -59,6 +61,8 @@ class JobManager:
         self._pool = ThreadPoolExecutor(max_workers=1)
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
+        self._pending: list[str] = []  # job ids submitted to the worker but not started yet (FIFO)
+        self._running: str | None = None
         self._restore()
 
     # ---- paths -------------------------------------------------------------------------------
@@ -81,15 +85,32 @@ class JobManager:
         self._profiles.get(profile)  # fail fast on unknown profile
         job = Job(
             uuid.uuid4().hex[:12], profile, target_duration, (query or "").strip() or None,
-            names=[name or f"영상 {i + 1}" for i, (name, _) in enumerate(files)],
+            names=[name or f"영상 {i + 1}" for i, (name, _) in enumerate(files)], created_at=time.time(),
         )
         (self.job_dir(job.id) / "sources").mkdir(parents=True)
         for i, (_, stream) in enumerate(files):
             with self.source_path(job.id, i).open("wb") as f:
                 shutil.copyfileobj(stream, f, length=1024 * 1024)
         self._save(job)
-        self._pool.submit(self._run_analysis, job.id)
+        self._submit(self._run_analysis, job.id)
         return job
+
+    def describe(self, job: Job, with_plan: bool = True) -> dict[str, Any]:
+        """Public view of a job, plus ``queue_ahead``: how many jobs run before it (None if not waiting)."""
+        d = job.public()
+        with self._lock:
+            if job.id in self._pending:
+                d["queue_ahead"] = self._pending.index(job.id) + (1 if self._running else 0)
+            else:
+                d["queue_ahead"] = None
+        if not with_plan:
+            del d["plan"]
+        return d
+
+    def list(self) -> list[dict[str, Any]]:
+        """All jobs, newest first, without the (large) plan."""
+        jobs = sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
+        return [self.describe(j, with_plan=False) for j in jobs]
 
     def get(self, job_id: str) -> Job:
         try:
@@ -109,7 +130,7 @@ class JobManager:
         if query is not None and (query.strip() or None) != job.query:
             job.query = query.strip() or None
             self._update(job, status="queued", progress=0.0, plan=None)
-            self._pool.submit(self._run_analysis, job.id)  # query changed: semantic signals must be recomputed
+            self._submit(self._run_analysis, job.id)  # query changed: semantic signals must be recomputed
         else:
             self._update(job, plan=self._make_plan(job).to_dict())
         return job
@@ -121,10 +142,28 @@ class JobManager:
         if any(c.start < 0 or c.end > job.total_duration + 0.5 or c.duration <= 0 for c in clips):
             raise ValueError("클립 구간이 영상 범위를 벗어났습니다")
         self._update(job, status="rendering", progress=0.0, error=None)
-        self._pool.submit(self._run_render, job.id, clips)
+        self._submit(self._run_render, job.id, clips)
         return job
 
     # ---- workers -----------------------------------------------------------------------------
+    def _submit(self, fn: Any, job_id: str, *args: Any) -> None:
+        """Queue work on the single worker while tracking the wait order for ``queue_ahead``."""
+        with self._lock:
+            self._pending.append(job_id)
+
+        def run() -> None:
+            with self._lock:
+                if job_id in self._pending:
+                    self._pending.remove(job_id)
+                self._running = job_id
+            try:
+                fn(job_id, *args)
+            finally:
+                with self._lock:
+                    self._running = None
+
+        self._pool.submit(run)
+
     def _run_analysis(self, job_id: str) -> None:
         job = self._jobs[job_id]
         try:

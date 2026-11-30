@@ -34,7 +34,21 @@ export interface Job {
   sources: Source[];
   total_duration: number;
   plan: Plan | null;
+  created_at: number; // unix seconds
+  queue_ahead: number | null; // jobs that run before this one (null when not waiting)
 }
+
+/** A job as listed in the job list (no plan). */
+export type JobSummary = Omit<Job, "plan">;
+
+export const ACTIVE_STATUSES: JobStatus[] = ["queued", "analyzing", "rendering"];
+export const isActive = (j: Pick<Job, "status">) => ACTIVE_STATUSES.includes(j.status);
+
+/** Human label for a job state, accounting for jobs still waiting for the single worker. */
+export const statusLabel = (j: Pick<Job, "status" | "queue_ahead">): string => {
+  if (j.queue_ahead !== null && j.queue_ahead > 0) return `대기 중 (앞에 ${j.queue_ahead}개)`;
+  return { queued: "대기 중", analyzing: "분석 중", planned: "검토 대기", rendering: "렌더링 중", done: "완료", failed: "실패" }[j.status];
+};
 
 export interface Profile {
   name: string;
@@ -74,6 +88,7 @@ export const api = {
   profiles: () => request<Profile[]>("/api/profiles"),
   limits: () => request<Limits>("/api/limits"),
   getJob: (id: string) => request<Job>(`/api/jobs/${id}`),
+  listJobs: () => request<JobSummary[]>("/api/jobs"),
   replan: (id: string, body: { profile?: string; target_duration?: number; query?: string }) =>
     request<Job>(`/api/jobs/${id}/plan`, json(body)),
   render: (id: string, clips: Clip[]) => request<Job>(`/api/jobs/${id}/render`, json({ clips })),

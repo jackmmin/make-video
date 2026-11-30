@@ -71,21 +71,27 @@ def create_job(
 ):
     _check_limits(request, files)
     try:
-        return manager.create([(f.filename or "", f.file) for f in files], profile, target_duration, query).public()
+        job = manager.create([(f.filename or "", f.file) for f in files], profile, target_duration, query)
+        return manager.describe(job)
     except (KeyError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from None
 
 
+@router.get("/jobs")
+def list_jobs(manager: JobManager = Depends(jobs)):
+    return manager.list()
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, manager: JobManager = Depends(jobs)):
-    return _job_or_404(manager, job_id).public()
+    return manager.describe(_job_or_404(manager, job_id))
 
 
 @router.post("/jobs/{job_id}/plan")
 def replan(job_id: str, body: PlanIn, manager: JobManager = Depends(jobs)):
     _job_or_404(manager, job_id)
     try:
-        return manager.replan(job_id, body.profile, body.target_duration, body.query).public()
+        return manager.describe(manager.replan(job_id, body.profile, body.target_duration, body.query))
     except KeyError as exc:
         raise HTTPException(400, str(exc)) from None
     except RuntimeError as exc:
@@ -97,7 +103,7 @@ def render(job_id: str, body: RenderIn, manager: JobManager = Depends(jobs)):
     _job_or_404(manager, job_id)
     try:
         clips = [Clip(c.start, c.end, c.score) for c in body.clips]
-        return manager.start_render(job_id, clips).public()
+        return manager.describe(manager.start_render(job_id, clips))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     except RuntimeError as exc:

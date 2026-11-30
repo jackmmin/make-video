@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { api, Job, Profile } from "./api";
+import { api, isActive, Job, Profile, statusLabel } from "./api";
 import { ClipEditor } from "./components/ClipEditor";
+import { JobList } from "./components/JobList";
 import { UploadPanel } from "./components/UploadPanel";
 import { useJob } from "./hooks";
 
-const STAGE_LABEL: Record<string, string> = {
-  queued: "대기 중", analyzing: "영상 분석 중", rendering: "렌더링 중",
-};
+/** The open job lives in the URL (#job=<id>) so a refresh or bookmark returns to it. */
+const jobIdFromHash = () => new URLSearchParams(location.hash.slice(1)).get("job");
 
 export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -17,8 +17,27 @@ export default function App() {
     api.profiles().then(setProfiles).catch((e: Error) => setLoadError(e.message));
   }, []);
 
+  const open = (id: string | null) => {
+    if (!id) return setJob(null);
+    api.getJob(id).then(setJob).catch(() => setJob(null));
+  };
+
+  // restore from the URL on load, and follow back/forward navigation
+  useEffect(() => {
+    open(jobIdFromHash());
+    const onHash = () => open(jobIdFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // keep the URL in sync with the open job
+  useEffect(() => {
+    const want = job ? `#job=${job.id}` : "";
+    if (location.hash !== want) history.replaceState(null, "", want || location.pathname);
+  }, [job?.id]);
+
   const reset = () => setJob(null);
-  const running = job && ["queued", "analyzing", "rendering"].includes(job.status);
+  const running = job && isActive(job);
 
   return (
     <main>
@@ -32,9 +51,15 @@ export default function App() {
 
       {running && (
         <section className="card">
-          <h2>{STAGE_LABEL[job.status]}</h2>
-          <progress value={job.progress} max={1} />
-          <p>{Math.round(job.progress * 100)}%</p>
+          <h2>{statusLabel(job)}</h2>
+          {job.queue_ahead ? (
+            <p>앞에 {job.queue_ahead}개 작업을 처리한 뒤 시작합니다. 이 화면을 떠나도 작업은 계속 진행되며, 아래 작업 목록에서 다시 열 수 있습니다.</p>
+          ) : (
+            <>
+              <progress value={job.progress} max={1} />
+              <p>{Math.round(job.progress * 100)}% · 이 화면을 떠나도 작업은 계속 진행됩니다.</p>
+            </>
+          )}
         </section>
       )}
 
@@ -56,6 +81,13 @@ export default function App() {
           <a className="primary btn" href={api.outputUrl(job.id, true)}>다운로드</a>
         </section>
       )}
+
+      <JobList
+        currentId={job?.id ?? null}
+        profiles={profiles}
+        refreshKey={`${job?.id}-${job?.status}`}
+        onOpen={open}
+      />
     </main>
   );
 }
