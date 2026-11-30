@@ -1,13 +1,68 @@
-# make-video
+# make-video (Highlight Studio)
 
-## 최근 커밋 5개
+긴 원본 영상을 로컬 AI로 분석해서 볼 만한 장면만 골라 하이라이트 영상을 자동으로 편집해 주는 웹 앱입니다.
+분석부터 렌더링까지 모두 내 PC에서 돌아가며, 외부 API를 쓰지 않습니다.
 
-| 날짜 | 내용 | 커밋 |
+## 주요 기능
+
+### 🎬 업로드 & 자동 편집
+- 영상 여러 개를 한 번에 올리면 업로드한 순서대로 이어 붙여 하나의 타임라인으로 분석합니다 (기본 최대 20개, 파일당 5GB)
+- 화면 비율 프리셋: **16:9 가로** / **9:16 세로(쇼츠)**
+- 목표 길이 지정: 상한선으로만 쓰여서, 좋은 장면이 모자라면 그보다 짧게 끝냅니다
+- 검색어 입력(선택): "골 장면", "웃는 장면"처럼 원하는 장면을 글로 적으면 그 장면을 우선해서 고릅니다
+
+### 🧠 장면 분석 (로컬 AI)
+| 신호 | 내용 | 필요 패키지 |
 |---|---|---|
-| 2026-11-30 | 일반서버/개발서버 켜기·끄기 토글 아이콘 추가 | [`a9560e9`](https://github.com/jackmmin/make-video/commit/a9560e90825e9de0c8b16f11f1907b5751fad27a) |
-| 2026-11-30 | 작업 삭제 기능 추가 및 검토 화면을 좌측 영상 목록 + 기본 플레이어로 개편 | [`a0295ea`](https://github.com/jackmmin/make-video/commit/a0295ea79d1e7de01c298c21d0d6747b584c4fc4) |
-| 2026-11-30 | README 최근 커밋을 실제 커밋 시각 기준으로 선택 | [`00d1990`](https://github.com/jackmmin/make-video/commit/00d1990197ddf3dd1a7bbcd3425698d112e665e3) |
-| 2026-11-30 | README 갱신 커밋 제목을 한글로 변경 | [`f510545`](https://github.com/jackmmin/make-video/commit/f510545bacd16228c0a72be27c9ce549bfde7372) |
-| 2026-11-30 | Custom player with highlight-aware seek bars in the clip editor | [`926b9e8`](https://github.com/jackmmin/make-video/commit/926b9e802a6feaca0097725da021e9d1f529afc8) |
+| 움직임 | 프레임 간 변화량, 컷 전환 감지 | 기본 (ffmpeg) |
+| 소리 | 초 단위 음량, 갑자기 커지는 순간 감지 | 기본 (ffmpeg) |
+| 음성 | Whisper로 받아쓰기, 말소리 구간과 검색어 키워드 감지 | `faster-whisper` (선택) |
+| 의미 | CLIP으로 검색어와 장면이 얼마나 비슷한지 계산 | `torch`, `transformers` (선택) |
 
-이전 이력은 [전체 커밋 목록](https://github.com/jackmmin/make-video/commits/main)에서 볼 수 있습니다.
+선택 패키지는 설치돼 있을 때만 자동으로 켜집니다.
+
+### ✂️ 장면 선택 로직
+- 신호별 점수를 가중합해 장면 후보를 만들고, 점수가 높은 순서로 고릅니다
+- 점수가 낮은 장면(지루한 구간)은 제외하고, 비슷한 장면이 연달아 나오지 않도록 간격을 둡니다
+- 영상을 구간으로 나눠서 하이라이트가 한쪽에 몰리지 않게 고르게 뽑습니다
+- 컷은 영상 경계를 넘지 않습니다
+
+### 🛠️ 검토 & 수정
+- 왼쪽 작업 목록에서 지난 작업을 열고, 진행 상황을 확인하고, 삭제할 수 있습니다
+- 클립 편집기: 선택된 구간이 표시된 탐색 바로 클립별 미리보기와 켜기/끄기
+- 프리셋과 목표 길이를 바꾸면 다시 분석하지 않고 즉시 재편집합니다
+
+### 📦 렌더링
+- 클립을 병렬로 인코딩한 뒤 무손실로 이어 붙입니다 (GPU 인코더 `h264_nvenc` 지원)
+- 원본과 출력 비율이 다르면 흐린 배경 위에 원본 화면 전체를 얹어 잘리는 부분이 없게 합니다
+- 완성본과 원본은 브라우저에서 바로 재생하거나 다운로드할 수 있습니다
+
+### 🖥️ 서버 켜기·끄기 아이콘 (Windows)
+- `일반서버 켜기·끄기`: 프런트를 빌드하고 8000 포트로 실행
+- `개발서버 켜기·끄기`: 백엔드(--reload)와 Vite(5173)를 핫 리로드로 실행
+- 바로가기 생성: `powershell -ExecutionPolicy Bypass -File scripts\create_shortcuts.ps1`
+
+## 기술 스택
+- **Backend**: Python 3.11+, FastAPI, ffmpeg
+- **Frontend**: React 18, TypeScript, Vite
+- **AI (선택)**: faster-whisper, CLIP (transformers/torch)
+
+## 설정 (환경변수)
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `STUDIO_MAX_FILES` | 20 | 한 번에 올릴 수 있는 영상 수 |
+| `STUDIO_MAX_FILE_GB` | 5 | 파일당 최대 용량 |
+| `STUDIO_WHISPER_MODEL` | small | Whisper 모델 |
+| `STUDIO_CLIP_MODEL` | openai/clip-vit-base-patch32 | CLIP 모델 |
+| `STUDIO_ENCODER` | libx264 | `libx264` / `h264_nvenc` / `auto` |
+
+## 프로젝트 구조
+```
+backend/app/
+  analysis/   장면 신호 추출 (움직임·소리·음성·의미)
+  editing/    후보 생성 · 점수 계산 · 선택 · 정렬 · 렌더링
+  services/   작업 관리, 분석→편집→렌더 파이프라인
+  api/        REST API
+frontend/src/ 업로드, 작업 목록, 클립 편집기 UI
+scripts/      서버 토글 아이콘 스크립트
+```
