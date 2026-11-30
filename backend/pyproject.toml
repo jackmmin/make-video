@@ -1,0 +1,26 @@
+[project]
+name = "highlight-studio"
+version = "0.1.0"
+description = "Local-AI video highlight editor: analyze long footage and auto-cut a long-form highlight."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+# Local AI plugins (each one is auto-detected at runtime; install what you need).
+speech = ["faster-whisper>=1.0"]
+semantic = ["numpy", "torch", "transformers"]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

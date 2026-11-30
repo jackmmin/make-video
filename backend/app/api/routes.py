@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from ..core.models import Clip
+from ..services.jobs import JobManager
+
+router = APIRouter(prefix="/api")
+
+
+def jobs(request: Request) -> JobManager:
+    return request.app.state.jobs
+
+
+class ClipIn(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    score: float = 0.0
+
+
+class PlanIn(BaseModel):
+    profile: str | None = None
+    target_duration: float | None = Field(default=None, gt=0)
+    query: str | None = None
+
+
+class RenderIn(BaseModel):
+    clips: list[ClipIn]
+
+
+def _job_or_404(manager: JobManager, job_id: str):
+    try:
+        return manager.get(job_id)
+    except KeyError:
+        raise HTTPException(404, "작업을 찾을 수 없습니다") from None
+
+
+@router.get("/profiles")
+def list_profiles(request: Request):
+    return [p.to_dict() for p in request.app.state.profiles.all()]
+
+
+@router.post("/jobs", status_code=201)
+def create_job(
+    file: UploadFile = File(...),
+    profile: str = Form("longform_highlight"),
+    target_duration: float | None = Form(None),
+    query: str | None = Form(None),
+    manager: JobManager = Depends(jobs),
+):
+    try:
+        return manager.create(file.file, profile, target_duration, query).public()
+    except KeyError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str, manager: JobManager = Depends(jobs)):
+    return _job_or_404(manager, job_id).public()
+
+
+@router.post("/jobs/{job_id}/plan")
+def replan(job_id: str, body: PlanIn, manager: JobManager = Depends(jobs)):
+    _job_or_404(manager, job_id)
+    try:
+        return manager.replan(job_id, body.profile, body.target_duration, body.query).public()
+    except KeyError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/jobs/{job_id}/render", status_code=202)
+def render(job_id: str, body: RenderIn, manager: JobManager = Depends(jobs)):
+    _job_or_404(manager, job_id)
+    try:
+        clips = [Clip(c.start, c.end, c.score) for c in body.clips]
+        return manager.start_render(job_id, clips).public()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.get("/jobs/{job_id}/source")
+def source(job_id: str, manager: JobManager = Depends(jobs)):
+    _job_or_404(manager, job_id)
+    return FileResponse(manager.source_path(job_id), media_type="video/mp4")
+
+
+@router.get("/jobs/{job_id}/output")
+def output(job_id: str, download: bool = False, manager: JobManager = Depends(jobs)):
+    job = _job_or_404(manager, job_id)
+    if job.status != "done" or not manager.output_path(job_id).exists():
+        raise HTTPException(404, "아직 렌더링된 결과가 없습니다")
+    return FileResponse(
+        manager.output_path(job_id), media_type="video/mp4",
+        filename="highlight.mp4" if download else None,
+    )
