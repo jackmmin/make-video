@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import AsyncIterator
+
+import anyio
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -8,6 +13,42 @@ from ..core.models import Clip
 from ..services.jobs import JobManager
 
 router = APIRouter(prefix="/api")
+
+
+class _ReopeningFile:
+    """Read-only file stand-in that opens the file only for the duration of each read."""
+
+    def __init__(self, path: str | Path) -> None:
+        self._path = path
+        self._pos = 0
+
+    async def seek(self, pos: int) -> None:
+        self._pos = pos
+
+    async def read(self, size: int) -> bytes:
+        def read_at() -> bytes:
+            with open(self._path, "rb") as f:
+                f.seek(self._pos)
+                return f.read(size)
+
+        chunk = await anyio.to_thread.run_sync(read_at)
+        self._pos += len(chunk)
+        return chunk
+
+
+class MediaResponse(FileResponse):
+    """FileResponse that never keeps the file open while waiting to send.
+
+    A paused <video> (or a proxy in front of us) stops reading but keeps the connection, so the
+    regular FileResponse would hold the file open indefinitely — which on Windows blocks deleting
+    the job folder. Reopening per chunk keeps the file free between reads.
+    """
+
+    chunk_size = 1024 * 1024
+
+    @asynccontextmanager
+    async def _open_file(self) -> AsyncIterator[_ReopeningFile]:  # type: ignore[override]
+        yield _ReopeningFile(self.path)
 
 
 def jobs(request: Request) -> JobManager:
@@ -124,7 +165,7 @@ def source(job_id: str, index: int, download: bool = False, manager: JobManager 
     job = _job_or_404(manager, job_id)
     if not 0 <= index < len(job.names):
         raise HTTPException(404, "원본 영상을 찾을 수 없습니다")
-    return FileResponse(
+    return MediaResponse(
         manager.source_path(job_id, index), media_type="video/mp4",
         filename=job.names[index] if download else None,  # original file name on download
     )
@@ -135,7 +176,7 @@ def output(job_id: str, download: bool = False, manager: JobManager = Depends(jo
     job = _job_or_404(manager, job_id)
     if job.status != "done" or not manager.output_path(job_id).exists():
         raise HTTPException(404, "아직 렌더링된 결과가 없습니다")
-    return FileResponse(
+    return MediaResponse(
         manager.output_path(job_id), media_type="video/mp4",
         filename="highlight.mp4" if download else None,
     )

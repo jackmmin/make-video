@@ -1,9 +1,13 @@
+import sys
 import time
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.settings import Settings
+from app.services.jobs import JobManager
+from app.api.routes import MediaResponse
 from app.main import create_app
 
 
@@ -125,3 +129,74 @@ def test_delete_job_removes_all_files(client, sample_video, tmp_path):
     assert client.get(f"/api/jobs/{job_id}").status_code == 404
     assert all(j["id"] != job_id for j in client.get("/api/jobs").json())
     assert client.delete(f"/api/jobs/{job_id}").status_code == 404
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="open files only block folder removal on Windows")
+def test_delete_job_while_source_is_streamed(client, sample_video, tmp_path, monkeypatch):
+    """A paused <video> keeps the source open: deleting must still succeed and clean up afterwards."""
+    monkeypatch.setattr(JobManager, "rename_retries", 2)
+    monkeypatch.setattr(JobManager, "rename_retry_s", 0.05)
+    monkeypatch.setattr(JobManager, "deferred_retry_s", 0.1)
+    data = sample_video.read_bytes()
+    form = {"profile": "landscape", "target_duration": "20"}
+    job_id = client.post("/api/jobs", files=[("files", ("x.mp4", data, "video/mp4"))], data=form).json()["id"]
+    assert wait_for(client, job_id, "planned")["status"] == "planned"
+    jobs_dir = tmp_path / "jobs"
+    marker = jobs_dir / f".deleted-{job_id}.pending"
+
+    stream = (jobs_dir / job_id / "sources" / "000.bin").open("rb")  # what FileResponse holds open
+    try:
+        assert client.delete(f"/api/jobs/{job_id}").status_code == 204
+        assert client.get(f"/api/jobs/{job_id}").status_code == 404
+        assert all(j["id"] != job_id for j in client.get("/api/jobs").json())
+        assert client.get(f"/api/jobs/{job_id}/sources/0").status_code == 404
+        assert marker.exists() and (jobs_dir / job_id).exists()  # locked: removal deferred
+
+        # a restart while still locked must not bring the job back
+        restarted = Settings(data_dir=tmp_path, profiles_dir=tmp_path / "p", render_workers=2)
+        with TestClient(create_app(restarted)) as other:
+            assert all(j["id"] != job_id for j in other.get("/api/jobs").json())
+    finally:
+        stream.close()
+
+    end = time.time() + 5
+    while (jobs_dir / job_id).exists() and time.time() < end:
+        time.sleep(0.1)
+    assert not (jobs_dir / job_id).exists() and not marker.exists()
+    assert list(jobs_dir.iterdir()) == []
+
+
+def test_media_response_does_not_hold_file_while_client_stalls(tmp_path):
+    """Paused players and proxies stop reading but keep the connection: the file must stay free."""
+    folder = tmp_path / "job"
+    folder.mkdir()
+    path = folder / "000.bin"
+    path.write_bytes(bytes(range(256)) * (4 * 4096))  # 4 MB
+    response = MediaResponse(path, media_type="video/mp4")
+    scope = {"type": "http", "method": "GET", "headers": [(b"range", b"bytes=0-")]}
+    received: list[bytes] = []
+    first_chunk, release = anyio.Event(), anyio.Event()
+
+    async def receive():
+        await anyio.sleep_forever()
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            assert message["status"] == 206
+        elif message["type"] == "http.response.body":
+            received.append(message["body"])
+            if len(received) == 1:
+                first_chunk.set()
+                await release.wait()  # client stopped reading
+
+    async def main():
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(response, scope, receive, send)
+            await first_chunk.wait()
+            moved = tmp_path / "moved"
+            folder.rename(moved)  # fails on Windows if the file is still open
+            moved.rename(folder)
+            release.set()
+
+    anyio.run(main)
+    assert b"".join(received) == path.read_bytes()

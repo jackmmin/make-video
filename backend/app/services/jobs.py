@@ -18,6 +18,7 @@ from .pipeline import HighlightPipeline
 # queued → analyzing → planned → rendering → done   (any → failed)
 ACTIVE = {"queued", "analyzing", "rendering"}
 TRASH_PREFIX = ".deleted-"  # job folders being removed; leftovers are cleaned up on start
+PENDING_SUFFIX = ".pending"  # marker file: "<TRASH_PREFIX><id>.pending" = job deleted, folder still locked
 
 
 @dataclass(slots=True)
@@ -119,21 +120,52 @@ class JobManager:
         except KeyError:
             raise KeyError(f"Unknown job: {job_id}") from None
 
+    # deleting waits this long for open files (e.g. a <video> stream the browser just dropped) to close,
+    # then finishes in the background so the user never has to retry
+    rename_retries = 12
+    rename_retry_s = 0.25
+    deferred_retry_s = 2.0
+
     def delete(self, job_id: str) -> None:
-        """Remove a finished job and every file it produced (sources, analysis, output)."""
+        """Remove a finished job and every file it produced (sources, analysis, output).
+
+        On Windows a folder cannot be renamed or fully removed while a file in it is open — typically
+        the source video still being streamed to a paused player. The job disappears immediately
+        either way; if its files stay locked, a marker records the deletion and the folder is removed
+        in the background once they are released (or on the next start).
+        """
         job = self.get(job_id)
         with self._lock:
             if job.status in ACTIVE or job_id in self._pending or job_id == self._running:
                 raise RuntimeError("진행 중인 작업은 삭제할 수 없습니다")
-            # rename first: it fails as a whole if a file is still open (e.g. being streamed),
-            # so the job is either fully kept or fully gone
-            trash = self._root / f"{TRASH_PREFIX}{job_id}"
-            try:
-                self.job_dir(job_id).rename(trash)
-            except OSError:
-                raise RuntimeError("파일을 사용 중이라 삭제할 수 없습니다. 잠시 후 다시 시도하세요") from None
             del self._jobs[job_id]
-        shutil.rmtree(trash, ignore_errors=True)
+        folder = self.job_dir(job_id)
+        trash = self._root / f"{TRASH_PREFIX}{job_id}"
+        for attempt in range(self.rename_retries):
+            try:
+                folder.rename(trash)  # atomic: the job is either fully kept or fully gone
+            except OSError:
+                if attempt + 1 < self.rename_retries:
+                    time.sleep(self.rename_retry_s)
+                continue
+            shutil.rmtree(trash, ignore_errors=True)
+            return
+        marker = self._root / f"{TRASH_PREFIX}{job_id}{PENDING_SUFFIX}"
+        marker.touch()
+        if not self._try_remove(folder, marker):
+            threading.Thread(target=self._remove_later, args=(folder, marker), daemon=True).start()
+
+    def _try_remove(self, folder: Path, marker: Path) -> bool:
+        """Delete what can be deleted now; drop the marker once the folder is completely gone."""
+        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            return False
+        marker.unlink(missing_ok=True)
+        return True
+
+    def _remove_later(self, folder: Path, marker: Path) -> None:
+        while not self._try_remove(folder, marker):
+            time.sleep(self.deferred_retry_s)
 
     def replan(
         self, job_id: str, profile: str | None, target_duration: float | None, query: str | None,
@@ -227,6 +259,8 @@ class JobManager:
 
     def _update(self, job: Job, **changes: Any) -> None:
         with self._lock:
+            if self._jobs.get(job.id) is not job:
+                return  # deleted meanwhile: don't bring it back
             for k, v in changes.items():
                 setattr(job, k, v)
             self._save(job)
@@ -236,9 +270,18 @@ class JobManager:
         (self.job_dir(job.id) / "job.json").write_text(json.dumps(asdict(job)), encoding="utf-8")
 
     def _restore(self) -> None:
+        deleted: set[str] = set()
+        for marker in self._root.glob(f"{TRASH_PREFIX}*{PENDING_SUFFIX}"):
+            job_id = marker.name[len(TRASH_PREFIX):-len(PENDING_SUFFIX)]
+            deleted.add(job_id)
+            if not self._try_remove(self.job_dir(job_id), marker):
+                threading.Thread(target=self._remove_later, args=(self.job_dir(job_id), marker), daemon=True).start()
         for leftover in self._root.glob(f"{TRASH_PREFIX}*"):
-            shutil.rmtree(leftover, ignore_errors=True)
+            if leftover.is_dir():
+                shutil.rmtree(leftover, ignore_errors=True)
         for path in self._root.glob("*/job.json"):
+            if path.parent.name in deleted:
+                continue  # deleted but its folder is still locked
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data.get("media"), list) or "names" not in data:
                 continue  # job saved by the old single-video version: not loadable any more

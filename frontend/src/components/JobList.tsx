@@ -11,6 +11,17 @@ interface Props {
 
 const POLL_MS = 2000;
 
+/** Stop every player streaming this job's files: a paused <video> keeps its download open,
+ *  which on Windows locks the file on the server so the job folder can't be deleted. */
+function releaseMedia(jobId: string) {
+  document.querySelectorAll("video").forEach((v) => {
+    if (!v.currentSrc.includes(`/api/jobs/${jobId}/`)) return;
+    v.pause();
+    v.removeAttribute("src");
+    v.load(); // aborts the pending request
+  });
+}
+
 /** Every job on the server, newest first. Keeps polling while any of them is still working. */
 export function JobList({ currentId, profiles, refreshKey, onOpen, onDeleted }: Props) {
   const [jobs, setJobs] = useState<JobSummary[]>([]);
@@ -35,6 +46,7 @@ export function JobList({ currentId, profiles, refreshKey, onOpen, onDeleted }: 
 업로드한 원본과 분석·렌더링 결과 파일이 모두 지워지며 되돌릴 수 없습니다.`)) return;
     setError(null);
     try {
+      releaseMedia(j.id);
       await api.deleteJob(j.id);
       setJobs((prev) => prev.filter((x) => x.id !== j.id));
       onDeleted(j.id);
