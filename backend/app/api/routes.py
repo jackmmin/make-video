@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Literal
 
 import anyio
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -10,6 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ..core.models import Clip
+from ..editing.music import DEFAULT_FADE, MusicSettings, VolumeRange
 from ..services.jobs import JobManager
 
 router = APIRouter(prefix="/api")
@@ -71,6 +73,24 @@ class RenderIn(BaseModel):
     clips: list[ClipIn]
 
 
+class VolumeRangeIn(BaseModel):
+    """Seconds on the finished highlight (not on the sources)."""
+
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    volume: float = Field(ge=0, le=1)
+    fade: float = Field(default=DEFAULT_FADE, ge=0, le=10)
+
+
+class MusicIn(BaseModel):
+    mode: Literal["replace", "mix", "duck"] = "duck"
+    volume: float = Field(default=0.3, ge=0, le=1)
+    ranges: list[VolumeRangeIn] = Field(default_factory=list, max_length=500)
+
+    def settings(self) -> MusicSettings:
+        return MusicSettings(self.mode, self.volume, tuple(VolumeRange(**r.model_dump()) for r in self.ranges))
+
+
 def _job_or_404(manager: JobManager, job_id: str):
     try:
         return manager.get(job_id)
@@ -93,6 +113,11 @@ def _check_limits(request: Request, files: list[UploadFile]) -> None:
     s = request.app.state.settings
     if len(files) > s.max_files:
         raise HTTPException(400, f"영상은 한 번에 최대 {s.max_files}개까지 올릴 수 있습니다")
+    _check_sizes(request, files)
+
+
+def _check_sizes(request: Request, files: list[UploadFile]) -> None:
+    s = request.app.state.settings
     gb = s.max_file_bytes / 1024**3
     for f in files:
         size = f.size if f.size is not None else f.file.seek(0, 2)
@@ -174,9 +199,62 @@ def source(job_id: str, index: int, download: bool = False, manager: JobManager 
 @router.get("/jobs/{job_id}/output")
 def output(job_id: str, download: bool = False, manager: JobManager = Depends(jobs)):
     job = _job_or_404(manager, job_id)
-    if job.status != "done" or not manager.output_path(job_id).exists():
+    path = manager.output_file(job_id)
+    if job.status not in ("done", "mixing") or not path.exists():
         raise HTTPException(404, "아직 렌더링된 결과가 없습니다")
-    return MediaResponse(
-        manager.output_path(job_id), media_type="video/mp4",
-        filename="highlight.mp4" if download else None,
-    )
+    return MediaResponse(path, media_type="video/mp4", filename="highlight.mp4" if download else None)
+
+
+# ---- background music (times are on the finished highlight) --------------------------------------
+@router.put("/jobs/{job_id}/music")
+def upload_music(
+    request: Request, job_id: str, file: UploadFile = File(...), manager: JobManager = Depends(jobs),
+):
+    _job_or_404(manager, job_id)
+    _check_sizes(request, [file])
+    try:
+        return manager.describe(manager.set_music(job_id, file.filename or "", file.file))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.delete("/jobs/{job_id}/music")
+def delete_music(job_id: str, manager: JobManager = Depends(jobs)):
+    _job_or_404(manager, job_id)
+    try:
+        return manager.describe(manager.clear_music(job_id))
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.get("/jobs/{job_id}/music")
+def music_file(job_id: str, manager: JobManager = Depends(jobs)):
+    """The uploaded music, for the in-browser preview."""
+    job = _job_or_404(manager, job_id)
+    path = manager.music_path(job_id)
+    if not job.music_name or not path.exists():
+        raise HTTPException(404, "음악 파일이 없습니다")
+    media_type = mimetypes.guess_type(job.music_name)[0] or "application/octet-stream"
+    return MediaResponse(path, media_type=media_type)
+
+
+@router.post("/jobs/{job_id}/music/apply", status_code=202)
+def apply_music(job_id: str, body: MusicIn, manager: JobManager = Depends(jobs)):
+    _job_or_404(manager, job_id)
+    try:
+        return manager.describe(manager.apply_music(job_id, body.settings()))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.get("/jobs/{job_id}/waveform")
+def waveform(job_id: str, track: Literal["base", "music"] = "base", manager: JobManager = Depends(jobs)):
+    _job_or_404(manager, job_id)
+    try:
+        return manager.waveform(job_id, track)
+    except RuntimeError as exc:
+        raise HTTPException(404, str(exc)) from None

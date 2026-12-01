@@ -7,6 +7,7 @@ from ..analysis.analyzer import TimelineAnalyzer
 from ..core.models import Clip, MediaInfo, Plan, Timeline
 from ..core.profiles import EditProfile
 from ..editing.candidates import CandidateGenerator
+from ..editing.music import MusicMixer, MusicSettings
 from ..editing.ordering import get_order_strategy
 from ..editing.renderer import HighlightRenderer
 from ..editing.scoring import ScoreCalculator
@@ -22,7 +23,7 @@ def _fmt(seconds: float) -> str:
 
 
 class HighlightPipeline:
-    """Facade over analyze → plan → render. Planning is cheap and reruns on a cached Timeline."""
+    """Facade over analyze → plan → render → (music). Planning is cheap and reruns on a cached Timeline."""
 
     def __init__(
         self,
@@ -30,11 +31,13 @@ class HighlightPipeline:
         renderer: HighlightRenderer,
         generator: CandidateGenerator | None = None,
         selector: GreedySelector | None = None,
+        mixer: MusicMixer | None = None,
     ) -> None:
         self._analyzer = analyzer
         self._renderer = renderer
         self._generator = generator or CandidateGenerator()
         self._selector = selector or GreedySelector()
+        self._mixer = mixer or MusicMixer()
 
     def analyze(
         self, media: MediaInfo | Sequence[MediaInfo], query: str | None,
@@ -77,3 +80,7 @@ class HighlightPipeline:
     ) -> Path:
         medias = [media] if isinstance(media, MediaInfo) else list(media)
         return self._renderer.render(medias, clips, profile, output, progress)
+
+    def mix_music(self, base: Path, music: Path, settings: MusicSettings, output: Path) -> Path:
+        """Lay music under an already rendered highlight (video stream-copied, only audio re-encoded)."""
+        return self._mixer.mix(base, music, settings, output)

@@ -1,3 +1,4 @@
+import json
 import sys
 import time
 
@@ -200,3 +201,117 @@ def test_media_response_does_not_hold_file_while_client_stalls(tmp_path):
 
     anyio.run(main)
     assert b"".join(received) == path.read_bytes()
+
+
+def _rendered_job(client, sample_video, clips=None):
+    data = sample_video.read_bytes()
+    form = {"profile": "landscape", "target_duration": "20"}
+    job_id = client.post("/api/jobs", files=[("files", ("x.mp4", data, "video/mp4"))], data=form).json()["id"]
+    job = wait_for(client, job_id, "planned")
+    assert job["status"] == "planned", job.get("error")
+    res = client.post(f"/api/jobs/{job_id}/render", json={"clips": clips or job["plan"]["clips"]})
+    assert res.status_code == 202
+    job = wait_for(client, job_id, "done")
+    assert job["status"] == "done", job.get("error")
+    return job
+
+
+def test_music_flow_upload_apply_rerender_remove(client, sample_video, sample_music, tmp_path):
+    clips = [{"start": 20, "end": 30}, {"start": 50, "end": 58}]
+    job = _rendered_job(client, sample_video, clips)
+    job_id = job["id"]
+    job_dir = tmp_path / "jobs" / job_id
+    assert job["output_duration"] == pytest.approx(18, abs=0.3) and job["music_name"] is None
+    assert (job_dir / "base.mp4").exists() and not (job_dir / "output.mp4").exists()
+    plain = client.get(f"/api/jobs/{job_id}/output").content
+    wave = client.get(f"/api/jobs/{job_id}/waveform?track=base").json()
+    assert wave["duration"] == pytest.approx(18, abs=0.3) and len(wave["peaks"]) > 100
+    assert client.get(f"/api/jobs/{job_id}/waveform?track=music").status_code == 404
+    assert client.get(f"/api/jobs/{job_id}/waveform?track=bogus").status_code == 422
+
+    # not audio → rejected, nothing stored
+    res = client.put(f"/api/jobs/{job_id}/music", files={"file": ("notes.txt", b"hello", "text/plain")})
+    assert res.status_code == 400 and "음악 파일" in res.json()["detail"]
+    assert not (job_dir / "music.bin").exists()
+    res = client.post(f"/api/jobs/{job_id}/music/apply", json={"mode": "duck"})
+    assert res.status_code == 422  # no music yet
+
+    res = client.put(f"/api/jobs/{job_id}/music", files={"file": ("song.mp3", sample_music.read_bytes(), "audio/mpeg")})
+    assert res.status_code == 200
+    job = res.json()
+    assert job["music_name"] == "song.mp3" and job["music_applied"] is False
+    assert client.get(f"/api/jobs/{job_id}/music").headers["content-type"] == "audio/mpeg"
+    assert client.get(f"/api/jobs/{job_id}/waveform?track=music").json()["duration"] == pytest.approx(7, abs=0.2)
+
+    overlapping = {"mode": "mix", "volume": 0.3, "ranges": [{"start": 1, "end": 5, "volume": 0},
+                                                            {"start": 4, "end": 8, "volume": 1}]}
+    res = client.post(f"/api/jobs/{job_id}/music/apply", json=overlapping)
+    assert res.status_code == 422 and "겹칠 수 없습니다" in res.json()["detail"]
+    res = client.post(f"/api/jobs/{job_id}/music/apply", json={"ranges": [{"start": 1, "end": 99, "volume": 0}]})
+    assert res.status_code == 422 and "완성본 길이" in res.json()["detail"]
+    res = client.post(f"/api/jobs/{job_id}/music/apply", json={"volume": 2})
+    assert res.status_code == 422
+
+    settings = {"mode": "mix", "volume": 0.4, "ranges": [{"start": 12, "end": 16, "volume": 0, "fade": 0.5},
+                                                          {"start": 2, "end": 4, "volume": 1}]}
+    res = client.post(f"/api/jobs/{job_id}/music/apply", json=settings)
+    assert res.status_code == 202 and res.json()["status"] == "mixing"
+    job = wait_for(client, job_id, "done")
+    assert job["error"] is None and job["music_applied"] is True
+    assert [r["start"] for r in job["music"]["ranges"]] == [2, 12]  # stored sorted
+    assert (job_dir / "output.mp4").exists()
+    mixed = client.get(f"/api/jobs/{job_id}/output").content
+    assert mixed != plain
+
+    # re-render shorter: music is re-applied on its own, ranges past the new end are cut, user is warned
+    res = client.post(f"/api/jobs/{job_id}/render", json={"clips": [{"start": 20, "end": 33}]})
+    assert res.status_code == 202
+    job = wait_for(client, job_id, "done")
+    assert job["error"] is None and job["output_duration"] == pytest.approx(13, abs=0.3)
+    assert [(r["start"], r["end"]) for r in job["music"]["ranges"]] == [(2, 4), (12, pytest.approx(job["output_duration"]))]
+    assert "바뀌었습니다" in job["music_warning"] and "잘라냈습니다" in job["music_warning"]
+    assert job["music_applied"] is True and (job_dir / "output.mp4").exists()
+    assert client.get(f"/api/jobs/{job_id}/waveform?track=base").json()["duration"] == pytest.approx(13, abs=0.3)
+
+    # removing the music goes straight back to the plain render
+    job = client.delete(f"/api/jobs/{job_id}/music").json()
+    assert job["music_name"] is None and job["music_warning"] is None
+    assert not (job_dir / "output.mp4").exists() and not (job_dir / "music.bin").exists()
+    assert client.get(f"/api/jobs/{job_id}/music").status_code == 404
+    assert client.get(f"/api/jobs/{job_id}/output").content == (job_dir / "base.mp4").read_bytes()
+
+
+def test_music_needs_a_finished_render(client, sample_video, sample_music):
+    data = sample_video.read_bytes()
+    form = {"profile": "landscape", "target_duration": "20"}
+    job_id = client.post("/api/jobs", files=[("files", ("x.mp4", data, "video/mp4"))], data=form).json()["id"]
+    assert wait_for(client, job_id, "planned")["status"] == "planned"
+    res = client.put(f"/api/jobs/{job_id}/music", files={"file": ("song.mp3", sample_music.read_bytes(), "audio/mpeg")})
+    assert res.status_code == 409
+    assert client.post(f"/api/jobs/{job_id}/music/apply", json={}).status_code == 409
+    assert client.get(f"/api/jobs/{job_id}/waveform").status_code == 404
+    assert client.put("/api/jobs/nope/music", files={"file": ("a.mp3", b"x", "audio/mpeg")}).status_code == 404
+
+
+def test_job_rendered_before_music_support_still_works(client, sample_video, sample_music, tmp_path):
+    """Old jobs only have output.mp4 (no base.mp4, no output_duration): music must still be addable."""
+    job = _rendered_job(client, sample_video, [{"start": 20, "end": 30}])
+    job_id = job["id"]
+    job_dir = tmp_path / "jobs" / job_id
+    (job_dir / "base.mp4").replace(job_dir / "output.mp4")
+    saved = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    for key in ("output_duration", "music_name", "music", "music_applied", "music_warning"):
+        del saved[key]
+    (job_dir / "job.json").write_text(json.dumps(saved), encoding="utf-8")
+
+    restarted = Settings(data_dir=tmp_path, profiles_dir=tmp_path / "p", render_workers=2)
+    with TestClient(create_app(restarted)) as other:
+        old = other.get(f"/api/jobs/{job_id}").json()
+        assert old["status"] == "done" and old["music_name"] is None and old["output_duration"] is None
+        assert other.get(f"/api/jobs/{job_id}/output").status_code == 200
+        res = other.put(f"/api/jobs/{job_id}/music", files={"file": ("s.mp3", sample_music.read_bytes(), "audio/mpeg")})
+        assert res.status_code == 200
+        assert other.post(f"/api/jobs/{job_id}/music/apply", json={"mode": "replace"}).status_code == 202
+        job = wait_for(other, job_id, "done")
+        assert job["error"] is None and job["output_duration"] == pytest.approx(10, abs=0.3)
+        assert (job_dir / "base.mp4").exists() and (job_dir / "output.mp4").exists()

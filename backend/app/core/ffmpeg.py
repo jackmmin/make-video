@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from array import array
 import tempfile
 from collections.abc import Sequence
 from functools import lru_cache
@@ -63,6 +64,50 @@ def probe(path: str | Path) -> MediaInfo:
         height=int(video["height"]),
         has_audio=any(s.get("codec_type") == "audio" for s in streams),
     )
+
+
+def probe_audio(path: str | Path) -> float:
+    """Duration of a file that must contain an audio stream (music: audio-only files have no video)."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+        capture_output=True, text=True,
+    )
+    if proc.returncode:
+        raise FFmpegError(f"ffprobe failed: {proc.stderr.strip()[-500:]}")
+    data = json.loads(proc.stdout)
+    if not any(s.get("codec_type") == "audio" for s in data.get("streams", [])):
+        raise FFmpegError("No audio stream found")
+    duration = float(data.get("format", {}).get("duration") or 0)
+    if duration <= 0:
+        raise FFmpegError("Audio has no duration")
+    return duration
+
+
+_PEAK_RATE = 2000  # samples/s decoded for waveforms: plenty for a drawing, cheap for hour-long files
+
+
+def waveform_peaks(path: str | Path, per_second: int = 20, max_bins: int = 6000) -> dict[str, object]:
+    """Peak level (0..1, normalised to the loudest bin) of the first audio stream, ``per_second`` bins
+    per second. A file without audio gives an empty list."""
+    proc = subprocess.run(
+        [*_BASE, "-i", str(path), "-map", "0:a:0?", "-ac", "1", "-ar", str(_PEAK_RATE), "-f", "s16le", "-"],
+        capture_output=True,
+    )
+    if proc.returncode:
+        raise FFmpegError(proc.stderr.decode(errors="replace").strip()[-2000:])
+    samples = array("h")
+    samples.frombytes(proc.stdout[: len(proc.stdout) // 2 * 2])
+    duration = len(samples) / _PEAK_RATE
+    if not samples:
+        return {"duration": duration, "peaks": []}
+    bins = max(1, min(max_bins, round(duration * per_second)))
+    size = len(samples) / bins
+    peaks = []
+    for i in range(bins):
+        chunk = samples[int(i * size): max(int((i + 1) * size), int(i * size) + 1)]
+        peaks.append(max(max(chunk), -min(chunk)))
+    top = max(peaks) or 1
+    return {"duration": duration, "peaks": [round(p / top, 3) for p in peaks]}
 
 
 @lru_cache(maxsize=1)

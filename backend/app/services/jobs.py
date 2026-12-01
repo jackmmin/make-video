@@ -13,10 +13,12 @@ from typing import Any, BinaryIO
 from ..core import ffmpeg
 from ..core.models import Clip, MediaInfo, Plan, Timeline, source_offsets
 from ..core.profiles import ProfileRepository
-from .pipeline import HighlightPipeline
+from ..editing.music import MusicSettings
+from .pipeline import HighlightPipeline, _fmt
 
-# queued → analyzing → planned → rendering → done   (any → failed)
-ACTIVE = {"queued", "analyzing", "rendering"}
+# queued → analyzing → planned → rendering → done ⇄ mixing   (any → failed)
+ACTIVE = {"queued", "analyzing", "rendering", "mixing"}
+WAVEFORM_TRACKS = ("base", "music")  # base = the highlight's own sound (without music)
 TRASH_PREFIX = ".deleted-"  # job folders being removed; leftovers are cleaned up on start
 PENDING_SUFFIX = ".pending"  # marker file: "<TRASH_PREFIX><id>.pending" = job deleted, folder still locked
 
@@ -34,6 +36,11 @@ class Job:
     media: list[MediaInfo] = field(default_factory=list)  # one per source, same order as names
     plan: dict[str, Any] | None = None
     created_at: float = 0.0  # unix seconds
+    output_duration: float | None = None  # length of the rendered highlight
+    music_name: str | None = None  # uploaded music file (original name); None = no music
+    music: dict[str, Any] | None = None  # MusicSettings last applied (kept when the music file changes)
+    music_applied: bool = True  # False while the uploaded music is not yet mixed into the output
+    music_warning: str | None = None  # e.g. the highlight length changed under the volume ranges
 
     @property
     def total_duration(self) -> float:
@@ -75,7 +82,20 @@ class JobManager:
         return self.job_dir(job_id) / "sources" / f"{index:03d}.bin"
 
     def output_path(self, job_id: str) -> Path:
+        """The highlight with music mixed in (absent when there is no music)."""
         return self.job_dir(job_id) / "output.mp4"
+
+    def base_path(self, job_id: str) -> Path:
+        """The rendered highlight without music: the input for every music mix."""
+        return self.job_dir(job_id) / "base.mp4"
+
+    def music_path(self, job_id: str) -> Path:
+        return self.job_dir(job_id) / "music.bin"
+
+    def output_file(self, job_id: str) -> Path:
+        """What the player and download get: the music mix if there is one, else the plain render."""
+        out = self.output_path(job_id)
+        return out if out.exists() else self.base_path(job_id)
 
     # ---- public API --------------------------------------------------------------------------
     def create(
@@ -194,6 +214,69 @@ class JobManager:
         self._submit(self._run_render, job.id, clips)
         return job
 
+    # ---- music -------------------------------------------------------------------------------
+    def set_music(self, job_id: str, name: str, stream: BinaryIO) -> Job:
+        """Store (or replace) the music file. It is mixed in only by ``apply_music``."""
+        job = self._require_rendered(job_id)
+        upload = self.job_dir(job_id) / "music.upload"
+        with upload.open("wb") as f:
+            shutil.copyfileobj(stream, f, length=1024 * 1024)
+        try:
+            ffmpeg.probe_audio(upload)
+        except ffmpeg.FFmpegError:
+            upload.unlink(missing_ok=True)
+            raise ValueError("소리가 들어 있는 음악 파일이 아닙니다") from None
+        self._retry(lambda: upload.replace(self.music_path(job_id)))
+        self._waveform_cache(job_id, "music").unlink(missing_ok=True)
+        self._update(job, music_name=name or "음악", music_applied=False, error=None)
+        return job
+
+    def clear_music(self, job_id: str) -> Job:
+        """Remove the music: the output goes back to the plain render right away."""
+        job = self._require_rendered(job_id)
+        self._ensure_base(job)
+        self._retry(lambda: self.output_path(job_id).unlink(missing_ok=True))
+        self._retry(lambda: self.music_path(job_id).unlink(missing_ok=True))
+        self._waveform_cache(job_id, "music").unlink(missing_ok=True)
+        self._update(job, music_name=None, music_applied=True, music_warning=None, error=None)
+        return job
+
+    def apply_music(self, job_id: str, settings: MusicSettings) -> Job:
+        """Mix the uploaded music into the rendered highlight (in the background, takes seconds)."""
+        job = self._require_rendered(job_id)
+        if not self.music_path(job_id).exists():
+            raise ValueError("먼저 음악 파일을 올리세요")
+        self._ensure_base(job)
+        assert job.output_duration is not None
+        settings = settings.validate(job.output_duration)
+        self._update(job, status="mixing", progress=0.0, error=None, music=settings.to_dict())
+        self._submit(self._run_mix, job.id)
+        return job
+
+    def waveform(self, job_id: str, track: str) -> dict[str, Any]:
+        """Peaks for drawing: ``base`` = the highlight's own sound, ``music`` = the uploaded music."""
+        if track not in WAVEFORM_TRACKS:
+            raise ValueError(f"알 수 없는 트랙입니다: {track}")
+        job = self.get(job_id)
+        if track == "music":
+            source = self.music_path(job_id)
+            if not source.exists():
+                raise RuntimeError("음악 파일이 없습니다")
+        else:
+            if job.status not in ("done", "mixing"):
+                raise RuntimeError("아직 렌더링된 결과가 없습니다")
+            if job.status == "done":
+                self._ensure_base(job)
+            source = self.base_path(job_id)
+        cache = self._waveform_cache(job_id, track)
+        try:
+            return json.loads(cache.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        data = ffmpeg.waveform_peaks(source)
+        cache.write_text(json.dumps(data), encoding="utf-8")
+        return data
+
     # ---- workers -----------------------------------------------------------------------------
     def _submit(self, fn: Any, job_id: str, *args: Any) -> None:
         """Queue work on the single worker while tracking the wait order for ``queue_ahead``."""
@@ -232,13 +315,61 @@ class JobManager:
         job = self._jobs[job_id]
         try:
             profile = self._profiles.get(job.profile).with_overrides(job.target_duration)
-            self._pipeline.render(
-                job.media, clips, profile, self.output_path(job_id),
+            base = self._pipeline.render(
+                job.media, clips, profile, self.base_path(job_id),
                 lambda _s, p: self._update(job, progress=p),
             )
-            self._update(job, status="done", progress=1.0)
+            previous = job.output_duration
+            self._waveform_cache(job_id, "base").unlink(missing_ok=True)
+            self._update(job, output_duration=ffmpeg.probe(base).duration)
+            error = self._remix_after_render(job, previous)
+            self._update(job, status="done", progress=1.0, error=error)
         except Exception as exc:
             self._update(job, status="failed", error=str(exc))
+
+    def _remix_after_render(self, job: Job, previous: float | None) -> str | None:
+        """Re-apply the saved music to a new render; ranges past the new end are cut off.
+        Returns an error message if only the music step failed (the render itself is kept)."""
+        if not (job.music_name and job.music and self.music_path(job.id).exists()):
+            self._retry(lambda: self.output_path(job.id).unlink(missing_ok=True))  # no music: plain render
+            return None
+        assert job.output_duration is not None
+        duration = job.output_duration
+        saved = MusicSettings.from_dict(job.music)
+        settings, cut = saved.fitted(duration)
+        warning = None
+        if saved.ranges and previous is not None and abs(previous - duration) > 0.05:
+            warning = (f"완성본 길이가 {_fmt(previous)}에서 {_fmt(duration)}(으)로 바뀌었습니다. "
+                       "음악 볼륨 구간 위치를 확인하세요")
+            if cut:
+                warning += " (완성본 끝을 넘은 구간은 잘라냈습니다)"
+        self._update(job, music=settings.to_dict(), music_warning=warning)
+        try:
+            self._mix(job, settings)
+        except Exception as exc:
+            self._retry(lambda: self.output_path(job.id).unlink(missing_ok=True))
+            self._update(job, music_applied=False)
+            return f"음악 적용 실패: {exc}"
+        self._update(job, music_applied=True)
+        return None
+
+    def _run_mix(self, job_id: str) -> None:
+        job = self._jobs[job_id]
+        try:
+            assert job.music is not None
+            self._mix(job, MusicSettings.from_dict(job.music))
+            self._update(job, status="done", progress=1.0, music_applied=True, music_warning=None)
+        except Exception as exc:  # the rendered highlight is still fine: stay done, report the music error
+            self._update(job, status="done", progress=1.0, error=f"음악 적용 실패: {exc}")
+
+    def _mix(self, job: Job, settings: MusicSettings) -> None:
+        """Mix into a temp file, then swap it in so the player never sees a half-written output."""
+        temp = self.job_dir(job.id) / "output.mixing.mp4"
+        try:
+            self._pipeline.mix_music(self.base_path(job.id), self.music_path(job.id), settings, temp)
+            self._retry(lambda: temp.replace(self.output_path(job.id)))
+        finally:
+            temp.unlink(missing_ok=True)
 
     # ---- helpers -----------------------------------------------------------------------------
     def _make_plan(self, job: Job) -> Plan:
@@ -248,6 +379,36 @@ class JobManager:
 
     def _timeline_path(self, job_id: str) -> Path:
         return self.job_dir(job_id) / "timeline.json"
+
+    def _require_rendered(self, job_id: str) -> Job:
+        job = self.get(job_id)
+        if job.status in ACTIVE:
+            raise RuntimeError("작업이 진행 중입니다")
+        if job.status != "done" or not (self.base_path(job_id).exists() or self.output_path(job_id).exists()):
+            raise RuntimeError("먼저 렌더링을 완료하세요")
+        return job
+
+    def _ensure_base(self, job: Job) -> None:
+        """Jobs rendered before music support only have output.mp4 (no music in it): use it as the base."""
+        base = self.base_path(job.id)
+        if not base.exists():
+            shutil.copyfile(self.output_path(job.id), base)
+        if job.output_duration is None:
+            self._update(job, output_duration=ffmpeg.probe(base).duration)
+
+    def _waveform_cache(self, job_id: str, track: str) -> Path:
+        return self.job_dir(job_id) / f"waveform_{track}.json"
+
+    def _retry(self, action: Any) -> None:
+        """Run a rename/unlink, retrying while Windows reports the file busy (a player reading it)."""
+        for attempt in range(self.rename_retries):
+            try:
+                action()
+                return
+            except OSError:
+                if attempt + 1 == self.rename_retries:
+                    raise
+                time.sleep(self.rename_retry_s)
 
     def _require_idle(self, job_id: str) -> Job:
         job = self.get(job_id)
@@ -288,6 +449,8 @@ class JobManager:
             data["media"] = [MediaInfo(**m) for m in data["media"]]
             data.setdefault("created_at", path.stat().st_mtime)  # jobs saved before created_at existed
             job = Job(**data)
-            if job.status in ACTIVE:  # interrupted by a restart
+            if job.status == "mixing":  # the render itself is intact; only the music step stopped
+                job.status, job.error = "done", "서버 재시작으로 음악 적용이 중단되었습니다"
+            elif job.status in ACTIVE:  # interrupted by a restart
                 job.status, job.error = "failed", "서버 재시작으로 작업이 중단되었습니다"
             self._jobs[job.id] = job
