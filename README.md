@@ -46,11 +46,6 @@
 - 적용할 때는 영상은 다시 인코딩하지 않고 소리만 새로 만들어 몇 초면 끝납니다. 음악은 길이에 맞춰 반복되고, 음량이 정규화되며, 처음과 끝에 페이드가 들어갑니다
 - 클립을 바꿔 다시 렌더링하면 저장된 음악 설정이 자동으로 다시 적용되고, 완성본 끝을 넘은 구간은 잘라낸 뒤 알려 줍니다
 
-### 🖥️ 서버 켜기·끄기 아이콘 (Windows)
-- `일반서버 켜기·끄기`: 프런트를 빌드하고 8000 포트로 실행
-- `개발서버 켜기·끄기`: 백엔드(--reload)와 Vite(5173)를 핫 리로드로 실행
-- 바로가기 생성: `powershell -ExecutionPolicy Bypass -File scripts\create_shortcuts.ps1`
-
 ## 기술 스택
 - **Backend**: Python 3.11+, FastAPI, ffmpeg
 - **Frontend**: React 18, TypeScript, Vite
