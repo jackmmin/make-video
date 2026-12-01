@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, isActive, Job, Profile, statusLabel } from "./api";
 import { ClipEditor } from "./components/ClipEditor";
 import { JobList } from "./components/JobList";
+import { OutputPanel } from "./components/OutputPanel";
 import { UploadPanel } from "./components/UploadPanel";
 import { useJob } from "./hooks";
 
@@ -37,7 +38,8 @@ export default function App() {
   }, [job?.id]);
 
   const reset = () => setJob(null);
-  const running = job && isActive(job);
+  const running = job && isActive(job) && job.status !== "mixing"; // mixing happens inside the output card
+  const rendered = job && (job.status === "done" || job.status === "mixing");
 
   return (
     <main>
@@ -70,17 +72,11 @@ export default function App() {
         </section>
       )}
 
-      {job && (job.status === "planned" || job.status === "done") && job.plan && (
+      {job && (job.status === "planned" || rendered) && job.plan && (
         <ClipEditor job={job} profiles={profiles} onJob={setJob} />
       )}
 
-      {job?.status === "done" && (
-        <section className="card">
-          <h2>3. 완성된 영상</h2>
-          <video controls src={api.outputUrl(job.id)} />
-          <a className="primary btn" href={api.outputUrl(job.id, true)}>다운로드</a>
-        </section>
-      )}
+      {job && rendered && <OutputPanel key={job.id} job={job} onJob={setJob} />}
 
       <JobList
         currentId={job?.id ?? null}

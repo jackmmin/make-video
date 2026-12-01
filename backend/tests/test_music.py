@@ -195,3 +195,11 @@ def test_probe_audio_rejects_files_without_sound(tmp_path, sample_music):
     junk.write_text("not music")
     with pytest.raises(ffmpeg.FFmpegError):
         ffmpeg.probe_audio(junk)
+
+
+def test_integrated_loudness_of_music(sample_music, tmp_path):
+    lufs = ffmpeg.integrated_loudness(sample_music)
+    assert lufs is not None and -40 < lufs < 0
+    silent = tmp_path / "silent.wav"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anullsrc=d=2", str(silent)], check=True)
+    assert ffmpeg.integrated_loudness(silent) is None

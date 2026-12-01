@@ -127,6 +127,9 @@ class JobManager:
                 d["queue_ahead"] = None
         if not with_plan:
             del d["plan"]
+        out = self.output_file(job.id)
+        # changes whenever the served video is replaced (render / music mix): lets the player drop its cache
+        d["output_rev"] = out.stat().st_mtime_ns if job.status in ("done", "mixing") and out.exists() else None
         return d
 
     def list(self) -> list[dict[str, Any]]:
@@ -274,6 +277,9 @@ class JobManager:
         except (OSError, ValueError):
             pass
         data = ffmpeg.waveform_peaks(source)
+        if track == "music":  # the mix normalises music to -16 LUFS: the preview applies the same gain
+            lufs = ffmpeg.integrated_loudness(source)
+            data["gain_db"] = round(-16 - lufs, 2) if lufs is not None else 0.0
         cache.write_text(json.dumps(data), encoding="utf-8")
         return data
 

@@ -110,6 +110,24 @@ def waveform_peaks(path: str | Path, per_second: int = 20, max_bins: int = 6000)
     return {"duration": duration, "peaks": [round(p / top, 3) for p in peaks]}
 
 
+def integrated_loudness(path: str | Path) -> float | None:
+    """EBU R128 integrated loudness (LUFS) of the first audio stream; None if it cannot be measured."""
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-map", "0:a:0", "-af", "ebur128",
+         "-f", "null", "-"], capture_output=True, text=True,
+    )
+    summary = proc.stderr.rsplit("Summary:", 1)[-1]
+    for line in summary.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "I:" and parts[2] == "LUFS":
+            try:
+                value = float(parts[1])
+            except ValueError:
+                return None
+            return value if value > -70 else None
+    return None
+
+
 @lru_cache(maxsize=1)
 def has_encoder(name: str) -> bool:
     out = subprocess.run([*_BASE, "-encoders"], capture_output=True, text=True).stdout

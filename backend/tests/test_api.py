@@ -224,6 +224,8 @@ def test_music_flow_upload_apply_rerender_remove(client, sample_video, sample_mu
     assert job["output_duration"] == pytest.approx(18, abs=0.3) and job["music_name"] is None
     assert (job_dir / "base.mp4").exists() and not (job_dir / "output.mp4").exists()
     plain = client.get(f"/api/jobs/{job_id}/output").content
+    first_rev = job["output_rev"]
+    assert first_rev is not None
     wave = client.get(f"/api/jobs/{job_id}/waveform?track=base").json()
     assert wave["duration"] == pytest.approx(18, abs=0.3) and len(wave["peaks"]) > 100
     assert client.get(f"/api/jobs/{job_id}/waveform?track=music").status_code == 404
@@ -241,7 +243,9 @@ def test_music_flow_upload_apply_rerender_remove(client, sample_video, sample_mu
     job = res.json()
     assert job["music_name"] == "song.mp3" and job["music_applied"] is False
     assert client.get(f"/api/jobs/{job_id}/music").headers["content-type"] == "audio/mpeg"
-    assert client.get(f"/api/jobs/{job_id}/waveform?track=music").json()["duration"] == pytest.approx(7, abs=0.2)
+    music_wave = client.get(f"/api/jobs/{job_id}/waveform?track=music").json()
+    assert music_wave["duration"] == pytest.approx(7, abs=0.2)
+    assert -30 < music_wave["gain_db"] < 30 and music_wave["gain_db"] != 0  # preview loudness correction
 
     overlapping = {"mode": "mix", "volume": 0.3, "ranges": [{"start": 1, "end": 5, "volume": 0},
                                                             {"start": 4, "end": 8, "volume": 1}]}
@@ -261,7 +265,8 @@ def test_music_flow_upload_apply_rerender_remove(client, sample_video, sample_mu
     assert [r["start"] for r in job["music"]["ranges"]] == [2, 12]  # stored sorted
     assert (job_dir / "output.mp4").exists()
     mixed = client.get(f"/api/jobs/{job_id}/output").content
-    assert mixed != plain
+    assert mixed != plain and job["output_rev"] != first_rev  # player cache is busted
+    assert client.get(f"/api/jobs/{job_id}/output?plain=true").content == plain  # preview plays the render
 
     # re-render shorter: music is re-applied on its own, ranges past the new end are cut, user is warned
     res = client.post(f"/api/jobs/{job_id}/render", json={"clips": [{"start": 20, "end": 33}]})

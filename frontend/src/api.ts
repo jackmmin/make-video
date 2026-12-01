@@ -1,3 +1,5 @@
+import type { MusicSettings } from "./music";
+
 export interface Clip {
   start: number;
   end: number;
@@ -11,7 +13,7 @@ export interface Plan {
   warnings: string[];
 }
 
-export type JobStatus = "queued" | "analyzing" | "planned" | "rendering" | "done" | "failed";
+export type JobStatus = "queued" | "analyzing" | "planned" | "rendering" | "done" | "mixing" | "failed";
 
 export interface Source {
   name: string;
@@ -36,18 +38,30 @@ export interface Job {
   plan: Plan | null;
   created_at: number; // unix seconds
   queue_ahead: number | null; // jobs that run before this one (null when not waiting)
+  output_duration: number | null; // length of the rendered highlight
+  output_rev: number | null; // changes whenever the served highlight file is replaced
+  music_name: string | null; // uploaded background music (null = none)
+  music: MusicSettings | null; // music settings last applied
+  music_applied: boolean; // false while the uploaded music is not mixed in yet
+  music_warning: string | null;
+}
+
+export interface Waveform {
+  duration: number;
+  peaks: number[]; // 0..1
+  gain_db?: number; // music only: gain the server mix applies (loudness normalisation)
 }
 
 /** A job as listed in the job list (no plan). */
 export type JobSummary = Omit<Job, "plan">;
 
-export const ACTIVE_STATUSES: JobStatus[] = ["queued", "analyzing", "rendering"];
+export const ACTIVE_STATUSES: JobStatus[] = ["queued", "analyzing", "rendering", "mixing"];
 export const isActive = (j: Pick<Job, "status">) => ACTIVE_STATUSES.includes(j.status);
 
 /** Human label for a job state, accounting for jobs still waiting for the single worker. */
 export const statusLabel = (j: Pick<Job, "status" | "queue_ahead">): string => {
   if (j.queue_ahead !== null && j.queue_ahead > 0) return `대기 중 (앞에 ${j.queue_ahead}개)`;
-  return { queued: "대기 중", analyzing: "분석 중", planned: "검토 대기", rendering: "렌더링 중", done: "완료", failed: "실패" }[j.status];
+  return { queued: "대기 중", analyzing: "분석 중", planned: "검토 대기", rendering: "렌더링 중", done: "완료", mixing: "음악 적용 중", failed: "실패" }[j.status];
 };
 
 export interface Profile {
@@ -96,7 +110,24 @@ export const api = {
   render: (id: string, clips: Clip[]) => request<Job>(`/api/jobs/${id}/render`, json({ clips })),
   sourceUrl: (id: string, index: number, download = false) =>
     `/api/jobs/${id}/sources/${index}${download ? "?download=true" : ""}`,
-  outputUrl: (id: string, download = false) => `/api/jobs/${id}/output${download ? "?download=true" : ""}`,
+  /** ``rev`` (Job.output_rev) makes the browser fetch a re-mixed file instead of its cached copy. */
+  outputUrl: (id: string, download = false, rev?: number | null, plain = false) => {
+    const q = new URLSearchParams();
+    if (download) q.set("download", "true");
+    if (plain) q.set("plain", "true");
+    if (rev) q.set("v", String(rev));
+    const qs = q.toString();
+    return `/api/jobs/${id}/output${qs ? `?${qs}` : ""}`;
+  },
+  musicUrl: (id: string, rev: string) => `/api/jobs/${id}/music?v=${encodeURIComponent(rev)}`,
+  waveform: (id: string, track: "base" | "music") => request<Waveform>(`/api/jobs/${id}/waveform?track=${track}`),
+  uploadMusic: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<Job>(`/api/jobs/${id}/music`, { method: "PUT", body: form });
+  },
+  deleteMusic: (id: string) => request<Job>(`/api/jobs/${id}/music`, { method: "DELETE" }),
+  applyMusic: (id: string, settings: MusicSettings) => request<Job>(`/api/jobs/${id}/music/apply`, json(settings)),
 
   /** Upload with progress (fetch cannot report upload progress). Files are edited in this order. */
   upload(files: File[], fields: Record<string, string>, onProgress: (p: number) => void): Promise<Job> {

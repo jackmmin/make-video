@@ -197,9 +197,12 @@ def source(job_id: str, index: int, download: bool = False, manager: JobManager 
 
 
 @router.get("/jobs/{job_id}/output")
-def output(job_id: str, download: bool = False, manager: JobManager = Depends(jobs)):
+def output(job_id: str, download: bool = False, plain: bool = False, manager: JobManager = Depends(jobs)):
+    """The finished highlight; ``plain`` gives the render without music (used by the music preview)."""
     job = _job_or_404(manager, job_id)
-    path = manager.output_file(job_id)
+    path = manager.base_path(job_id) if plain else manager.output_file(job_id)
+    if plain and not path.exists():  # rendered before music support: that output has no music
+        path = manager.output_file(job_id)
     if job.status not in ("done", "mixing") or not path.exists():
         raise HTTPException(404, "아직 렌더링된 결과가 없습니다")
     return MediaResponse(path, media_type="video/mp4", filename="highlight.mp4" if download else None)
