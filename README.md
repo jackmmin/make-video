@@ -67,6 +67,4 @@ backend/app/
   editing/    후보 생성 · 점수 계산 · 선택 · 정렬 · 렌더링 · 배경음악 믹스
   services/   작업 관리, 분석→편집→렌더 파이프라인
   api/        REST API
-frontend/src/ 업로드, 작업 목록, 클립 편집기, 완성본·배경음악 편집 UI
-scripts/      서버 토글 아이콘 스크립트
-```
+frontend/src/ 업로드, 작업 목록, 클립 편집기, 완성본·배경음악 편집 UI```
